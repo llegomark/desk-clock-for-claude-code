@@ -72,8 +72,13 @@ def _panel(five: model.Row, week: model.Row) -> Image.Image:
     return image
 
 
+def headline(screen: model.Screen) -> str:
+    """The word at the top: the activity, or how many sessions are at work on the team screen."""
+    return f"{screen.team} {model.AT_WORK}" if screen.activity == model.AT_WORK else screen.activity
+
+
 def _header(draw: ImageDraw.ImageDraw, screen: model.Screen, f: int) -> None:
-    word = screen.activity
+    word = headline(screen)
     scale = fit_scale(word, 196 if screen.waiting else 226, (3, 2))
     banner = BANNERS.get(word)
     text_colour = WHITE
@@ -111,7 +116,10 @@ def frame(screen: model.Screen, f: int) -> Image.Image:
     stage = manila_bay.bay(f, STAGE_W, STAGE_H).resize((SIZE, PANEL_TOP), Image.Resampling.NEAREST)
     image = Image.new("RGB", (SIZE, SIZE), PANEL)
     image.paste(stage, (0, 0))
-    clawd.place(image, clawd.pose_for(screen.activity, f), f)
+    if screen.activity == model.AT_WORK:
+        clawd.place_team(image, screen.team, f)
+    else:
+        clawd.place(image, clawd.pose_for(screen.activity, f), f)
     draw = ImageDraw.Draw(image)
     _alert_border(draw, screen.activity, f)
     _header(draw, screen, f)

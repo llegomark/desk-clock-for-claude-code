@@ -73,3 +73,41 @@ def test_every_word_fits_the_top(activity: str) -> None:
 def test_unknown_and_missing_numbers_render() -> None:
     screen = model.Screen(model.RESTING, "", 3, model.Row(None, ""), model.Row(0, "", dim=True))
     assert render.render(screen)
+
+
+# The team screen.
+
+
+@pytest.mark.parametrize("team", [3, 4, 5, 7])
+def test_team_screens_render_small_looping_gifs(team: int) -> None:
+    screen = model.Screen(model.AT_WORK, "", 1, *ROWS, team=team)
+    data = render.render(screen)
+    image = Image.open(io.BytesIO(data))
+    assert (image.size, image.n_frames) == ((240, 240), render.FRAMES)
+    assert len(data) <= 150_000, f"team {team}: {len(data)} bytes"
+    assert ImageChops.difference(render.frame(screen, 0), render.frame(screen, clawd.LOOP)).getbbox() is None
+
+
+def test_the_team_word_is_the_real_count_and_fits_beside_a_badge() -> None:
+    word = render.headline(model.Screen(model.AT_WORK, "", 3, team=12))
+    assert word == "12 AT WORK"
+    assert text_width(word, fit_scale(word, 196, (3, 2))) <= 196
+
+
+@pytest.mark.parametrize("team", [3, 4, 5, 7])
+def test_the_team_is_at_most_five_clawds_all_on_the_screen(team: int) -> None:
+    for f in (0, 37, 90):
+        poses = clawd.team_poses(team, f)
+        assert len(poses) == min(team, 5)
+        for pose in poses:  # Clawd's own 20-wide box; the sprite canvas around it is transparent
+            assert pose.x >= 0 and pose.x + 20 * clawd.TEAM_GRAIN <= 240
+
+
+def test_seven_at_work_differs_from_five_only_in_the_word() -> None:
+    seven, five = (render.frame(model.Screen(model.AT_WORK, team=n), 11) for n in (7, 5))
+    assert ImageChops.difference(seven, five).getbbox()[3] <= 40  # type: ignore[index]
+
+
+def test_one_more_session_adds_a_clawd_on_the_seawall() -> None:
+    three, four = (render.frame(model.Screen(model.AT_WORK, team=n), 11) for n in (3, 4))
+    assert ImageChops.difference(three, four).getbbox()[3] > 120  # type: ignore[index]

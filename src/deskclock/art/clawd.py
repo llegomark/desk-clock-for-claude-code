@@ -91,11 +91,15 @@ BROOM_B = grid(("..b..", "..b..", "..b..", "..b..", ".yyy.", "yyyyy"))
 ROCKET_BOX = grid(("BBttBB", "tttttt", "BBBBBB", "BBBBBB", "tBBBBt"))
 
 
+FOOT_Y = 160  # clock row Clawd stands on (the promenade)
+
+
 @dataclass(frozen=True)
 class Pose:
     """Clawd's own body: where it stands (in clock pixels), and how it holds itself."""
 
     x: int = 40  # left of Clawd's 20-wide box, in clock pixels
+    ground: int = FOOT_Y  # clock row its feet stand on
     lift: int = 0  # clock pixels above the ground (a jump)
     eyes: str = "open"  # open, closed, blink
     look: int = 0  # -1 left, 0 ahead, 1 right
@@ -116,9 +120,6 @@ class Anchor:
     head_y: int  # top of the body
     right_x: int  # just right of the body
     foot_y: int  # the ground under Clawd
-
-
-FOOT_Y = 160  # clock row Clawd stands on (the promenade)
 
 
 def _arm(px: Pixels, side: str, how: str, f: int) -> None:
@@ -192,8 +193,9 @@ def _shade(colour: Colour, k: float) -> Colour:
     return (round(colour[0] * k), round(colour[1] * k), round(colour[2] * k))
 
 
-def sprite(pose: Pose, f: int) -> Image.Image:
-    """The whole actor (Clawd and its props) as an RGBA image at clock size, lit, shaded and outlined."""
+def sprite(pose: Pose, f: int, grain: int = GRAIN) -> Image.Image:
+    """The whole actor (Clawd and its props) as an RGBA image at clock size, `grain` clock pixels per sprite pixel,
+    lit, shaded and outlined."""
     canvas: Pixels = {}
     for (x, y), c in clawd_pixels(pose, f).items():
         canvas[(x + BOX_X, y + BOX_Y)] = c
@@ -209,35 +211,35 @@ def sprite(pose: Pose, f: int) -> Image.Image:
                 elif (x, y + 1) not in canvas or (x + 1, y) not in canvas:
                     c = _shade(BODY, 0.76)
             image.putpixel((x, y), (*c, 255))
-    big = image.resize((CANVAS_W * GRAIN, CANVAS_H * GRAIN), Image.Resampling.NEAREST)
-    ring = big.getchannel("A").filter(ImageFilter.MaxFilter(5))  # two clock pixels all round
+    big = image.resize((CANVAS_W * grain, CANVAS_H * grain), Image.Resampling.NEAREST)
+    ring = big.getchannel("A").filter(ImageFilter.MaxFilter(5 if grain >= 3 else 3))  # 2 clock pixels round, 1 if small
     outlined = Image.new("RGBA", big.size, (*OUTLINE, 0))
     outlined.putalpha(ring)
     outlined.alpha_composite(big)
     return outlined
 
 
-def place(frame: Image.Image, pose: Pose, f: int) -> Anchor:
+def place(frame: Image.Image, pose: Pose, f: int, grain: int = GRAIN) -> Anchor:
     """Draw the actor on the frame: a soft shadow on the ground, then Clawd and its props, then its effects."""
-    left = pose.x - BOX_X * GRAIN
-    top = FOOT_Y - CANVAS_H * GRAIN - pose.lift
-    centre = pose.x + 10 * GRAIN
-    half_w = max(10, 26 - pose.lift // 2)
+    left = pose.x - BOX_X * grain
+    top = pose.ground - CANVAS_H * grain - pose.lift
+    centre = pose.x + 10 * grain
+    half_w = max(2 * grain, round(26 * grain / GRAIN) - pose.lift // 2)
     px = frame.load()
     assert px is not None
     for dx in range(-half_w, half_w + 1):
         for dy in range(4):
-            x, y = centre + dx, FOOT_Y + dy - 2
+            x, y = centre + dx, pose.ground + dy - 2
             edge = abs(dx) > half_w - 6 or dy in (0, 3)
             if 0 <= x < frame.width and 0 <= y < frame.height:
                 k = (1 + SHADOW) / 2 if edge else SHADOW
                 old = px[x, y]
                 assert isinstance(old, tuple)
                 px[x, y] = (round(old[0] * k), round(old[1] * k), round(old[2] * k))
-    image = sprite(pose, f)
+    image = sprite(pose, f, grain)
     frame.paste(image, (left, top), image)
-    sitting = 2 * GRAIN if pose.legs == "sit" else 0
-    anchor = Anchor(centre, FOOT_Y - pose.lift - 9 * GRAIN + sitting, pose.x + 16 * GRAIN, FOOT_Y)
+    sitting = 2 * grain if pose.legs == "sit" else 0
+    anchor = Anchor(centre, pose.ground - pose.lift - 9 * grain + sitting, pose.x + 16 * grain, pose.ground)
     draw = ImageDraw.Draw(frame)
     for effect in pose.effects:
         effect(draw, anchor)
@@ -510,3 +512,49 @@ def pose_for(activity: str, f: int) -> Pose:
     x = 20 + round((walk * 2 if walk < 0.5 else (1 - walk) * 2) * span)
     step = "walk_a" if (f // 5) % 2 else "walk_b"
     return Pose(x, legs=step, flip=walk >= 0.5, look=-1 if walk >= 0.5 else 1, lift=(f // 5) % 2 * 2)
+
+
+# ---- the team: several sessions at work -------------------------------------------------------------------------
+
+TEAM_GRAIN = 3  # smaller than the single Clawd, so a team fits on the seawall
+TEAM_DRAWN = 5  # Clawds drawn at most; the word gives the real count
+TEAM_TASKS = ("type", "read", "think", "type", "read")  # one steady task per slot, not the sessions' real activities
+TEAM_PHASE = 23  # frames between one slot's motions and the next, so the team doesn't move in step
+
+
+def team_poses(n: int, f: int) -> list[Pose]:
+    """The team's Clawds (at most TEAM_DRAWN) in frame `f`, in drawing order: up to four in a row along the
+    seawall; five as a back row of two a little further off, then a front row of three."""
+    spots = _team_spots(max(0, min(n, TEAM_DRAWN)))
+    return [_team_pose(TEAM_TASKS[i], x, ground, f + i * TEAM_PHASE) for i, (x, ground) in enumerate(spots)]
+
+
+def _team_spots(drawn: int) -> list[tuple[int, int]]:
+    """(x, ground) of each Clawd, back row first."""
+    box = 20 * TEAM_GRAIN
+    if drawn <= 4:
+        spacing = 75 if drawn <= 3 else 57
+        start = (240 - ((drawn - 1) * spacing + box)) // 2
+        return [(start + i * spacing, FOOT_Y) for i in range(drawn)]
+    return [(52 + i * 75, FOOT_Y - 12) for i in range(2)] + [(15 + i * 75, FOOT_Y) for i in range(3)]
+
+
+def place_team(frame: Image.Image, n: int, f: int) -> None:
+    for i, pose in enumerate(team_poses(n, f)):
+        place(frame, pose, f + i * TEAM_PHASE, TEAM_GRAIN)
+
+
+def _team_pose(task: str, x: int, ground: int, f: int) -> Pose:
+    breathe = 1 if (f // 20) % 2 else 0
+    if task == "type":
+        typing = (f // 3) % 2
+        return Pose(
+            x,
+            ground,
+            left="type" if typing else "typed",
+            right="typed" if typing else "type",
+            props=((LAPTOP, BOX_X + 5, BOX_Y + 6),),
+        )
+    if task == "read":
+        return Pose(x, ground, look=round(wave(f, 3)), props=((BOOK, BOX_X + 6, BOX_Y + 6),))
+    return Pose(x, ground, look=1, look_up=True, lift=breathe * 2)
