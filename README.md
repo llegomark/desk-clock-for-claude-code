@@ -159,8 +159,10 @@ Settings in `~/.config/deskclock/config.toml`:
 
 - `show_project = false` hides the project name.
 - `uploads_per_hour` sets the target hourly upload budget (default 60).
-- `max_uploads_per_hour` sets the hard cap (default 120). The clock's flash wears with every upload. Past the target,
-  only what's on screen and the alerts are refreshed; past the cap, only the alerts are sent.
+- `max_uploads_per_hour` sets the hard cap (default 120). The clock's flash wears with every upload.
+  - Past the target, a new activity word waits, but a picture is still sent for an alert, for YOUR TURN, and whenever
+    the usage numbers on the clock fall more than 2 points behind.
+  - Past the cap, only alerts are sent.
 
 ## Uninstall
 

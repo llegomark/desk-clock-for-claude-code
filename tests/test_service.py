@@ -113,6 +113,25 @@ def test_past_the_cap_only_alerts_are_sent(tmp_path: Path) -> None:
     assert len(album.uploads) == 2 and service.shown == screen(model.NEEDS_YOU)
 
 
+def test_past_the_target_new_numbers_still_get_to_the_clock(tmp_path: Path) -> None:
+    service, album = make(tmp_path, per_hour=2, cap=10)
+    service.apply(screen(model.RUNNING, five=90), 0)
+    service.apply(screen(model.READING, five=90), 1)  # the target is reached
+    service.apply(screen(model.RUNNING, five=96), 2)  # RUNNING@90 is on the clock, but 6 points behind
+    assert service.shown == screen(model.RUNNING, five=96)
+    assert len(album.uploads) == 3
+
+
+def test_past_the_target_a_new_activity_never_brings_back_older_numbers(tmp_path: Path) -> None:
+    service, album = make(tmp_path, per_hour=3, cap=10)
+    service.apply(screen(model.READING, five=90), 0)
+    service.apply(screen(model.RUNNING, five=90), 1)
+    service.apply(screen(model.RUNNING, five=96), 2)  # the target is reached
+    service.apply(screen(model.READING, five=96), 3)  # READING@90 is on the clock, but 6 points behind
+    assert service.shown == screen(model.RUNNING, five=96)  # the word waits for the budget; the numbers stay right
+    assert len(album.uploads) == 3
+
+
 def test_alerts_are_prepared_ahead_one_per_step(tmp_path: Path) -> None:
     service, album = make(tmp_path)
     shown = screen(model.READING)
@@ -124,6 +143,15 @@ def test_alerts_are_prepared_ahead_one_per_step(tmp_path: Path) -> None:
     before = len(album.uploads)
     service.prewarm(shown)
     assert len(album.uploads) == before
+
+
+def test_alerts_are_prepared_ahead_only_while_half_the_budget_is_left(tmp_path: Path) -> None:
+    service, album = make(tmp_path, per_hour=4)
+    service.apply(screen(model.READING), 0)
+    service.apply(screen(model.EDITING), 1)  # half of the hour's 4 used
+    for _ in range(3):
+        service.prewarm(screen(model.EDITING))
+    assert len(album.uploads) == 2  # the rest is kept for the screen
 
 
 def test_clock_errors_back_off(tmp_path: Path) -> None:

@@ -4,8 +4,10 @@ Switching to a picture already on the clock takes a fraction of a second; sendin
 - a picture with exactly the right content is switched to at once;
 - otherwise a close one (same activity, numbers at most 2 points off) is switched to at once, and the exact one is
   sent only if the screen stays put for a while;
-- after the numbers change, the alert pictures are sent ahead of time, so an alert never waits for an upload;
-- uploads stay within an hourly budget, to spare the clock's flash.
+- after the numbers change, the alert pictures are sent ahead of time, so an alert needn't wait for an upload, but
+  only while half the hour's budget is left: alerts are always sent, so this only saves seconds;
+- uploads stay within an hourly budget, to spare the clock's flash. Past the target, a new activity word waits, but
+  the usage numbers on the clock are never left more than 2 points behind.
 """
 
 from __future__ import annotations
@@ -34,8 +36,11 @@ PREWARM = (model.NEEDS_YOU, model.QUESTION, model.YOUR_TURN)
 
 def close_enough(a: model.Screen, b: model.Screen) -> bool:
     """Same activity, project and badge; each usage row within TOLERANCE points."""
-    if (a.activity, a.project, a.waiting) != (b.activity, b.project, b.waiting):
-        return False
+    return (a.activity, a.project, a.waiting) == (b.activity, b.project, b.waiting) and numbers_close(a, b)
+
+
+def numbers_close(a: model.Screen, b: model.Screen) -> bool:
+    """Each usage row within TOLERANCE points, known and dimmed alike."""
     for ra, rb in ((a.five_hour, b.five_hour), (a.seven_day, b.seven_day)):
         if (ra.used is None) != (rb.used is None) or ra.dim != rb.dim:
             return False
@@ -101,13 +106,15 @@ class Service:
         return self.steady.pick(screen, now)
 
     def budget(self, screen: model.Screen) -> bool:
-        """May a picture for `screen` be sent now?"""
+        """May a picture for `screen` be sent now? Under the hourly target, yes. Past it, for an alert, for YOUR TURN,
+        or when the numbers on the clock have fallen behind. Past the cap, for an alert only."""
         sent = self.album.uploads_in_last_hour()
-        if sent < self.config.uploads_per_hour:
+        if sent < self.config.uploads_per_hour or screen.activity in model.ALERTS:
             return True
         if sent < self.config.max_uploads_per_hour:
-            return screen.activity in model.ALERTS or screen.activity == model.YOUR_TURN or screen == self.shown
-        return screen.activity in model.ALERTS
+            behind = self.shown is None or not numbers_close(self.shown, screen)
+            return screen.activity == model.YOUR_TURN or behind
+        return False
 
     def on_clock(self, screen: model.Screen) -> str | None:
         return self.album.on_clock(self.pictures.get(screen))
@@ -121,13 +128,14 @@ class Service:
         return None
 
     def fallback_on_clock(self, screen: model.Screen) -> tuple[model.Screen, str] | None:
-        """Over budget: anything on the clock with the same activity, else any working picture."""
+        """Over budget: a picture on the clock with the right numbers, with the same activity if there is one, else
+        any working picture. One with older numbers is never brought back."""
         for rule in (
             lambda s: s.activity == screen.activity,
             lambda s: s.activity in model.WORKING_ACTIVITIES and screen.activity in model.WORKING_ACTIVITIES,
         ):
             for known in reversed(self.pictures.known()):
-                if rule(known):
+                if rule(known) and numbers_close(known, screen):
                     name = self.album.on_clock(self.pictures.get(known))
                     if name:
                         return known, name
@@ -213,7 +221,7 @@ class Service:
             self.switch(fallback[0], fallback[1], now)
 
     def prewarm(self, shown: model.Screen) -> None:
-        """Once things are quiet, send the alert pictures for the current numbers ahead of time."""
+        """Send the alert pictures for the current numbers ahead of time, while half the hour's budget is left."""
         key = (shown.five_hour, shown.seven_day, shown.project)
         if key == self.prewarmed or shown.activity in model.ALERTS:
             return
@@ -221,7 +229,7 @@ class Service:
             screen = model.Screen(activity, shown.project, 0, shown.five_hour, shown.seven_day)
             if self.album.keep(self.pictures.get(screen)) or self.nearest_on_clock(screen):
                 continue
-            if self.album.uploads_in_last_hour() >= self.config.uploads_per_hour:
+            if self.album.uploads_in_last_hour() >= self.config.uploads_per_hour // 2:
                 return
             self.album.ensure(self.pictures.get(screen))
             log.info("prepared %s ahead of time", activity)
