@@ -77,6 +77,23 @@ def test_close_enough() -> None:
     assert not close_enough(screen(model.READING), screen(model.EDITING))
 
 
+def team(n: int, five: int = 43) -> model.Screen:
+    return model.Screen(model.AT_WORK, "", 0, model.Row(five, "2H"), model.Row(15, "5D"), team=n)
+
+
+def test_a_different_team_count_is_not_close_enough() -> None:
+    assert close_enough(team(3), team(3, five=44))
+    assert not close_enough(team(3), team(4))
+
+
+def test_no_alerts_are_prepared_for_the_team_screen(tmp_path: Path) -> None:
+    service, album = make(tmp_path)
+    service.apply(team(4), 0)
+    for _ in range(4):
+        service.prewarm(team(4))
+    assert len(album.uploads) == 1  # the next alert's project isn't known
+
+
 def test_a_new_picture_is_sent_then_switching_back_needs_no_upload(tmp_path: Path) -> None:
     service, album = make(tmp_path)
     service.apply(screen(model.READING), 0)

@@ -35,8 +35,9 @@ PREWARM = (model.NEEDS_YOU, model.QUESTION, model.YOUR_TURN)
 
 
 def close_enough(a: model.Screen, b: model.Screen) -> bool:
-    """Same activity, project and badge; each usage row within TOLERANCE points."""
-    return (a.activity, a.project, a.waiting) == (b.activity, b.project, b.waiting) and numbers_close(a, b)
+    """Same activity, project, badge and team; each usage row within TOLERANCE points."""
+    same = (a.activity, a.project, a.waiting, a.team) == (b.activity, b.project, b.waiting, b.team)
+    return same and numbers_close(a, b)
 
 
 def numbers_close(a: model.Screen, b: model.Screen) -> bool:
@@ -221,9 +222,10 @@ class Service:
             self.switch(fallback[0], fallback[1], now)
 
     def prewarm(self, shown: model.Screen) -> None:
-        """Send the alert pictures for the current numbers ahead of time, while half the hour's budget is left."""
+        """Send the alert pictures for the current numbers ahead of time, while half the hour's budget is left. Not
+        for the team screen: the next alert's project isn't known."""
         key = (shown.five_hour, shown.seven_day, shown.project)
-        if key == self.prewarmed or shown.activity in model.ALERTS:
+        if key == self.prewarmed or shown.activity in (*model.ALERTS, model.AT_WORK):
             return
         for activity in PREWARM:
             screen = model.Screen(activity, shown.project, 0, shown.five_hour, shown.seven_day)
