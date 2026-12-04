@@ -184,12 +184,16 @@ def cmd_preview(args: argparse.Namespace) -> int:
     out.mkdir(parents=True, exist_ok=True)
     used = [int(v) for v in args.used.split(",")] if args.used else [43, 15]
     rows = (model.Row(used[0], "2H"), model.Row(used[1] if len(used) > 1 else 15, "5D"))
-    activities = model.ALL_ACTIVITIES if args.activity == "all" else (args.activity.upper().replace("_", " "),)
+    known = (*model.ALL_ACTIVITIES, model.AT_WORK)
+    activities = known if args.activity == "all" else (args.activity.upper().replace("_", " "),)
     for activity in activities:
-        if activity not in model.ALL_ACTIVITIES:
-            print(f"unknown activity {activity!r}; one of: {', '.join(model.ALL_ACTIVITIES)}", file=sys.stderr)
+        if activity not in known:
+            print(f"unknown activity {activity!r}; one of: {', '.join(known)}", file=sys.stderr)
             return 2
-        screen = model.Screen(activity, args.project, args.waiting, *rows)
+        if activity == model.AT_WORK:  # the team screen: no project, the number of sessions at work
+            screen = model.Screen(activity, "", args.waiting, *rows, team=args.team)
+        else:
+            screen = model.Screen(activity, args.project, args.waiting, *rows)
         stem = out / activity.lower().replace(" ", "-")
         data = render(screen)
         stem.with_suffix(".gif").write_bytes(data)
@@ -246,10 +250,11 @@ def main(argv: list[str] | None = None) -> int:
     uninstall.set_defaults(func=cmd_uninstall)
     sub.add_parser("restore", help="give the clock back the theme it had before").set_defaults(func=cmd_restore)
     preview = sub.add_parser("preview", help="render pictures to files, without the clock")
-    preview.add_argument("activity", help="an activity such as reading or needs_you, or 'all'")
+    preview.add_argument("activity", help="an activity such as reading or needs_you, at_work for the team, or 'all'")
     preview.add_argument("--used", help="5-hour and weekly %% used, e.g. 43,15")
     preview.add_argument("--project", default="my-project")
     preview.add_argument("--waiting", type=int, default=0)
+    preview.add_argument("--team", type=int, default=4, help="sessions at work, for at_work (the team screen)")
     preview.add_argument("--out", default="preview")
     preview.set_defaults(func=cmd_preview)
     doctor = sub.add_parser("doctor", help="check the config, the clock, the hooks and the service")

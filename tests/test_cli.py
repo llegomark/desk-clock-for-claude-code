@@ -60,3 +60,16 @@ def test_unit_points_at_this_install() -> None:
     text = cli.unit_text()
     assert "@DESKCLOCK@" not in text and "deskclock run" in text
     assert "IPAddressDeny=any" in text and "NoNewPrivileges=yes" in text
+
+
+def test_preview_renders_the_team_screen(tmp_path: Path) -> None:
+    from deskclock import model, render
+
+    assert cli.main(["preview", "at_work", "--team", "4", "--out", str(tmp_path)]) == 0
+    want = model.Screen(model.AT_WORK, "", 0, model.Row(43, "2H"), model.Row(15, "5D"), team=4)
+    assert (tmp_path / "at-work.gif").read_bytes() == render.render(want)
+
+
+def test_preview_all_includes_the_team_screen(tmp_path: Path) -> None:
+    assert cli.main(["preview", "all", "--out", str(tmp_path)]) == 0
+    assert (tmp_path / "at-work.gif").exists() and (tmp_path / "reading.gif").exists()

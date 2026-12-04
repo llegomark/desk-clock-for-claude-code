@@ -15,6 +15,7 @@ A GeekMagic **SmallTV-Ultra** desk clock shows, at a glance:
   asks you something, and **YOUR TURN** when it has finished;
 - **your usage limits:** the 5-hour and weekly limits as **% used**, each with the time until it resets. They update
   after every Claude reply.
+- **several sessions at once:** with three or more working, a calm team screen instead of jumping between them.
 
 Clawd, Claude Code's mascot, redrawn here as original pixel art, acts out each activity on the seawall of an animated
 Manila Bay sunset.
@@ -76,6 +77,23 @@ corner (**+1**) counts the other sessions that are also waiting for you.
     <td align="center"><img src="docs/screens/needs-you.gif" width="240" alt="NEEDS YOU: Clawd hopping with a red sign with an exclamation mark"><br><b>NEEDS YOU</b><br>A permission prompt is waiting</td>
     <td align="center"><img src="docs/screens/question.gif" width="240" alt="QUESTION: Clawd raising a sign with a question mark"><br><b>QUESTION</b><br>Claude asks you something</td>
     <td align="center"><img src="docs/screens/your-turn.gif" width="240" alt="YOUR TURN: Clawd sitting down and waving"><br><b>YOUR TURN</b><br>Claude has finished</td>
+  </tr>
+</table>
+
+### Several sessions at once
+
+<table>
+  <tr>
+    <td align="center" width="260"><img src="docs/screens/team.gif" width="240" alt="5 AT WORK: five small Clawds busy on the seawall, a +1 badge"><br><b>5 AT WORK</b><br>Five sessions working</td>
+    <td>
+      When three or more sessions are working at once, the clock stops jumping between them and shows the team: how
+      many are at work, that many Clawds (up to five), and your usage. One account means one set of usage numbers,
+      whichever session reports them.<br><br>
+      The picture changes only when the count or the numbers do. It doesn't say which session is doing what: each
+      Clawd keeps to its own task.<br><br>
+      An alert from any session still takes over with its project name. The badge (<b>+1</b>) counts the sessions
+      that have finished and are waiting for you.
+    </td>
   </tr>
 </table>
 

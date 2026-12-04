@@ -43,6 +43,7 @@ GALLERY: dict[str, Screen] = {
     "oops": screen(model.OOPS, 93, "30M", 25, "6D"),
     "limit": screen(model.LIMIT, 100, "22M", 27, "6D"),
     "resting": screen(model.RESTING, 2, "5H", 27, "5D"),
+    "team": Screen(model.AT_WORK, "", 1, Row(64, "2H"), Row(31, "4D"), team=5),
 }
 
 TOUR = (
