@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import replace
 from pathlib import Path
@@ -63,8 +64,14 @@ class FakeAlbum:
 
 
 class FakeClock:
-    def take_over(self) -> dict[str, int]:
-        return {"theme": 1, "i_i": 5, "autoplay": 1}
+    def __init__(self) -> None:
+        self.current = {"theme": 1, "i_i": 5, "autoplay": 1}
+
+    def settings(self) -> dict[str, int]:
+        return dict(self.current)
+
+    def select_album(self, current: dict[str, int]) -> None:
+        self.current = {**current, "theme": 3, "autoplay": 0}
 
     def restore(self, saved: dict[str, int]) -> None:
         self.restored = saved
@@ -297,7 +304,7 @@ def test_take_over_saves_the_original_only_once(tmp_path: Path) -> None:
     service, _ = make(tmp_path)
     first = (tmp_path / "original.json").read_text()
     service.taken_over = False
-    service.clock.take_over = lambda: {"theme": 3, "i_i": 5, "autoplay": 0}  # type: ignore[method-assign]
+    service.clock.current = {"theme": 3, "i_i": 5, "autoplay": 0}  # type: ignore[attr-defined]
     service.take_over()
     assert (tmp_path / "original.json").read_text() == first
     service.restore()
@@ -468,3 +475,55 @@ def test_looking_for_a_close_picture_keeps_the_newest_first(tmp_path: Path) -> N
     service.nearest_on_clock(screen(five=44))
     service.fallback_on_clock(screen(five=44))
     assert service.pictures.known() == before
+
+
+# The clock's own settings.
+
+
+def real_service(fake: object, tmp_path: Path) -> Service:
+    from deskclock.clock import Album, Clock
+
+    clock = Clock(fake.url, allow_loopback=True)  # type: ignore[attr-defined]
+    return Service(
+        Config(fake.url),  # type: ignore[attr-defined]
+        Album(clock),
+        clock,
+        runtime=tmp_path,
+        pictures=Pictures(lambda s: b"GIF89a" + repr(s).encode()),
+        original_path=tmp_path / "state" / "original.json",
+    )
+
+
+def test_a_take_over_that_fails_half_way_still_saves_the_real_original(tmp_path: Path) -> None:
+    from fakeclock import FakeClock
+
+    with FakeClock(theme=1, autoplay=1) as fake:
+        service = real_service(fake, tmp_path)
+        fake.fail_next(matching="GET /set?theme")
+        with pytest.raises(ClockError):
+            service.take_over()  # autoplay is off by now, the theme not yet changed
+        service.take_over()
+        assert json.loads(service.original_path.read_text())["autoplay"] == 1
+
+
+def test_after_putting_the_settings_back_the_next_take_over_saves_them_afresh(tmp_path: Path) -> None:
+    from fakeclock import FakeClock
+
+    with FakeClock(theme=1) as fake:
+        service = real_service(fake, tmp_path)
+        service.take_over()
+        service.restore()
+        assert not service.original_path.exists()
+        fake.theme = 7  # the owner picked another theme meanwhile
+        service.taken_over = False
+        service.take_over()
+        assert json.loads(service.original_path.read_text())["theme"] == 7
+
+
+def test_damaged_saved_settings_are_reported_not_a_crash(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    service, _ = make(tmp_path)
+    (tmp_path / "original.json").write_text(json.dumps({"theme": "x", "i_i": -1, "autoplay": 9}))
+    service.clock = __import__("deskclock.clock", fromlist=["Clock"]).Clock("http://127.0.0.1:9", allow_loopback=True)
+    with caplog.at_level(logging.WARNING, logger="deskclock"):
+        service.restore()
+    assert "damaged" in caplog.text

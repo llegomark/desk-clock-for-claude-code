@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 
 MODEL = {"m": "SmallTV-Ultra", "v": "Ultra-V9.0.54"}
 IMAGE_DIR = "/image/"
-OURS = "dc-"
+OURS = re.compile(r"dc-[a-z0-9._-]*[0-9a-f]{12}\.gif")  # dc-, then the 12-hex hash
 REDIRECT_TARGET = "/redirected"
 
 
@@ -229,7 +229,7 @@ class FakeClock:
         if not path.startswith(IMAGE_DIR):
             return 400, "text/plain", b"bad path"
         name = path[len(IMAGE_DIR) :]
-        if not name.startswith(OURS):
+        if not OURS.fullmatch(name):
             self.violations.append(f"deleted a file that isn't ours: {name}")
         if path == self.img:
             self.violations.append(f"deleted the playing picture: {name}")
@@ -243,7 +243,7 @@ class FakeClock:
         if part is None:
             return 400, "text/plain", b"bad upload"
         name, data = part
-        if not name.startswith(OURS):
+        if not OURS.fullmatch(name):
             self.violations.append(f"wrote a file that isn't ours: {name}")
         if self.img == IMAGE_DIR + name:
             self.violations.append(f"wrote over the playing picture: {name}")

@@ -744,3 +744,14 @@ def test_keep_marks_a_picture_used_so_it_is_not_evicted_next(fake: FakeClock, cl
     assert album.keep(pic("missing")) is None
     album.ensure(b)  # one must go: without keep() it would be the alert, now it is c
     assert named(alert) in fake.files and named(c) not in fake.files
+
+
+@pytest.mark.parametrize("theirs", ["dc-cat.gif", "dc-Holiday.GIF", "dc-0123456789ab.png", "dc-0123456789abc.gif"])
+def test_a_file_named_like_ours_that_isnt_ours_is_never_touched(theirs: str, ticker: Ticker) -> None:
+    with FakeClock(files={theirs: b"x" * 5_000}) as fake:
+        album = Album(connect(fake), max_files=2, now=ticker)
+        for tag in "abc":
+            album.show(album.ensure(pic(tag)))
+            ticker.advance(1)
+        assert theirs in fake.files
+        assert fake.violations == []

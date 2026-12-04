@@ -8,9 +8,9 @@ Safety rules:
 - Only one address is ever contacted: a private LAN IP literal over plain HTTP (loopback only for the tests' fake).
   Proxy settings are ignored and redirects are never followed.
 - ``/set?clear=image`` empties the whole album, the owner's photos included. Nothing here can send it.
-- Only our own files (``dc-…``) are ever written or deleted. The picture that may be playing is never written over
-  or deleted: a new picture goes to a new, content-derived name and is read back byte for byte before anyone may
-  show it.
+- Only our own files (``dc-<12 hex digits>.gif``) are ever written or deleted; another file whose name merely starts
+  with ``dc-`` is someone else's. The picture that may be playing is never written over or deleted: a new picture
+  goes to a new, content-derived name, and must be listed at its full size before anyone may show it.
 """
 
 from __future__ import annotations
@@ -205,20 +205,29 @@ class Clock:
 
     # The clock's own settings --------------------------------------------------------------------------------------
 
-    def take_over(self) -> dict[str, int | None]:
-        """Save the theme and album settings, then select the photo album with autoplay off. Returns what restore()
-        needs; the theme is None when the clock doesn't say (a brand-new clock has no /app.json)."""
+    def settings(self) -> dict[str, int | None]:
+        """The theme and album settings, as restore() takes them; the theme is None when the clock doesn't say (a
+        brand-new clock has no /app.json)."""
         try:
             theme: int | None = _field(self._json("/app.json"), "theme", "/app.json")
         except _NotFound:
             theme = None
         album = self._json("/album.json")
         i_i, autoplay = _field(album, "i_i", "/album.json"), _field(album, "autoplay", "/album.json")
-        if autoplay != 0:
-            self._set_album(i_i, 0)
-        if theme != PHOTO_ALBUM_THEME:
-            self._set_theme(PHOTO_ALBUM_THEME)
         return {"theme": theme, "i_i": i_i, "autoplay": autoplay}
+
+    def select_album(self, current: Mapping[str, object]) -> None:
+        """Select the photo album with autoplay off, given the settings() it has now: only what differs is sent."""
+        if current.get("autoplay") != 0:
+            self._set_album(_count(current.get("i_i"), "i_i"), 0)
+        if current.get("theme") != PHOTO_ALBUM_THEME:
+            self._set_theme(PHOTO_ALBUM_THEME)
+
+    def take_over(self) -> dict[str, int | None]:
+        """settings(), then select_album(). Returns the settings as they were, for restore()."""
+        current = self.settings()
+        self.select_album(current)
+        return current
 
     def restore(self, saved: Mapping[str, object]) -> None:
         """Put back what take_over() saved: the album settings, then the theme (unless it was unknown)."""
@@ -336,6 +345,7 @@ class Album:
         self._tick = 0
         self._uploads: deque[float] = deque()
         self._uploads_total = 0
+        self._ours = re.compile(re.escape(prefix) + r"[0-9a-f]{12}\.gif")
 
     def name_for(self, data: bytes) -> str:
         return f"{self.prefix}{hashlib.sha256(data).hexdigest()[:12]}.gif"
@@ -389,7 +399,7 @@ class Album:
 
     def show(self, name: str) -> None:
         """Play one of our pictures that is on the clock."""
-        if not name.startswith(self.prefix):
+        if not self._ours.fullmatch(name):
             raise ValueError(f"{name!r} isn't one of our pictures")
         _check_name(name)
         try:
@@ -450,7 +460,7 @@ class Album:
             raise ClockFull(f"{name} ({size} bytes) is bigger than the whole cache ({self.max_bytes} bytes)")
         damaged = name in files  # listed, but not with these bytes
         ours = sorted(
-            (f for f in files if f != name and f.startswith(self.prefix)), key=lambda f: (self._used.get(f, 0), f)
+            (f for f in files if f != name and self._ours.fullmatch(f)), key=lambda f: (self._used.get(f, 0), f)
         )
         count = len(ours)
         used = sum(self._size(f) for f in ours)

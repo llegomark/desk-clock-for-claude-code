@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import signal
 import time
 from collections import OrderedDict
@@ -176,22 +177,32 @@ class Service:
     # ---- talking to the clock -------------------------------------------------------------------------------------
 
     def take_over(self) -> None:
+        """Read the clock's settings, save them (unless settings saved by an earlier run are still to be put back),
+        and only then switch the clock over: a switch that fails half-way can't spoil what was saved."""
         if self.taken_over:
             return
-        saved = self.clock.take_over()
+        current = self.clock.settings()
         if not self.original_path.exists():
             self.original_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            self.original_path.write_text(json.dumps(saved))
-            self.original_path.chmod(0o600)
+            _write_private(self.original_path, json.dumps(current))
+        self.clock.select_album(current)
         self.taken_over = True
 
     def restore(self) -> None:
+        """Put the saved settings back, then forget them: the next take-over saves the clock's settings afresh."""
         try:
             saved = json.loads(self.original_path.read_text())
         except (OSError, ValueError):
             log.info("no saved clock settings to put back")
             return
-        self.clock.restore(saved)
+        if not isinstance(saved, dict):
+            saved = {}
+        try:
+            self.clock.restore(saved)
+        except ValueError as error:
+            log.warning("the saved clock settings are damaged (%s): set the clock's theme on the clock", error)
+            return
+        self.original_path.unlink(missing_ok=True)
         log.info("clock settings put back")
 
     def switch(self, screen: model.Screen, name: str, now: float) -> None:
@@ -285,6 +296,14 @@ class Service:
                 log.info("prepared %s ahead of time", activity)
                 return  # one upload per step, so a real change is never kept waiting long
         self.prewarmed = key
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Write a file only its owner can read, created that way (never readable by others, even for a moment)."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as file:
+        os.fchmod(file.fileno(), 0o600)
+        file.write(text)
 
 
 def run(config: Config) -> int:
