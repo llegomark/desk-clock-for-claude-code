@@ -109,11 +109,12 @@ def decide(sessions: Iterable[Session], usage: Mapping[str, object] | None, now:
 class Steady:
     """Decides when the clock may move on from the Screen it shows.
 
-    Call ``pick`` with the desired Screen on every poll; it returns the Screen to show. A working activity replaces
-    another working activity only once the shown one has been up for ``min_dwell`` seconds, and until then the shown
-    Screen stays exactly as it is. Every other change shows at once: to or from an alert, YOUR TURN, ERROR, LIMIT,
-    READY or RESTING, and any change that keeps the activity (usage rows, waiting, project). ``now`` may come from
-    any clock that moves forward; if it goes back, the wait ends rather than growing.
+    Call ``pick`` with the desired Screen on every poll; it returns the Screen to show. A working activity, or the
+    team screen (AT WORK), replaces another of them only once the shown one has been up for ``min_dwell`` seconds,
+    and until then the shown Screen stays exactly as it is. Every other change shows at once: to or from an alert,
+    YOUR TURN, ERROR, LIMIT, READY or RESTING, and any change that keeps the activity (usage rows, waiting, project,
+    the team's count). ``now`` may come from any clock that moves forward; if it goes back, the wait ends rather than
+    growing.
     """
 
     def __init__(self, min_dwell: float = 3.0) -> None:

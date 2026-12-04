@@ -177,6 +177,17 @@ def cmd_restore(args: argparse.Namespace) -> int:
     return 0
 
 
+def team_count(text: str) -> int:
+    """The --team option: a whole number, no smaller than the team screen ever shows."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a whole number: {text!r}") from None
+    if value < model.TEAM_FROM:
+        raise argparse.ArgumentTypeError(f"the team screen shows {model.TEAM_FROM} or more sessions, not {value}")
+    return value
+
+
 def cmd_preview(args: argparse.Namespace) -> int:
     from .render import frame, render
 
@@ -254,7 +265,7 @@ def main(argv: list[str] | None = None) -> int:
     preview.add_argument("--used", help="5-hour and weekly %% used, e.g. 43,15")
     preview.add_argument("--project", default="my-project")
     preview.add_argument("--waiting", type=int, default=0)
-    preview.add_argument("--team", type=int, default=4, help="sessions at work, for at_work (the team screen)")
+    preview.add_argument("--team", type=team_count, default=4, help="sessions at work, for at_work (the team screen)")
     preview.add_argument("--out", default="preview")
     preview.set_defaults(func=cmd_preview)
     doctor = sub.add_parser("doctor", help="check the config, the clock, the hooks and the service")

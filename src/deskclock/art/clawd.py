@@ -99,7 +99,7 @@ class Pose:
     """Clawd's own body: where it stands (in clock pixels), and how it holds itself."""
 
     x: int = 40  # left of Clawd's 20-wide box, in clock pixels
-    ground: int = FOOT_Y  # clock row its feet stand on
+    ground: int = field(default=FOOT_Y, kw_only=True)  # clock row its feet stand on; by name only, never by place
     lift: int = 0  # clock pixels above the ground (a jump)
     eyes: str = "open"  # open, closed, blink
     look: int = 0  # -1 left, 0 ahead, 1 right
@@ -212,7 +212,7 @@ def sprite(pose: Pose, f: int, grain: int = GRAIN) -> Image.Image:
                     c = _shade(BODY, 0.76)
             image.putpixel((x, y), (*c, 255))
     big = image.resize((CANVAS_W * grain, CANVAS_H * grain), Image.Resampling.NEAREST)
-    ring = big.getchannel("A").filter(ImageFilter.MaxFilter(5 if grain >= 3 else 3))  # 2 clock pixels round, 1 if small
+    ring = big.getchannel("A").filter(ImageFilter.MaxFilter(5))  # two clock pixels all round
     outlined = Image.new("RGBA", big.size, (*OUTLINE, 0))
     outlined.putalpha(ring)
     outlined.alpha_composite(big)
@@ -550,11 +550,11 @@ def _team_pose(task: str, x: int, ground: int, f: int) -> Pose:
         typing = (f // 3) % 2
         return Pose(
             x,
-            ground,
+            ground=ground,
             left="type" if typing else "typed",
             right="typed" if typing else "type",
             props=((LAPTOP, BOX_X + 5, BOX_Y + 6),),
         )
     if task == "read":
-        return Pose(x, ground, look=round(wave(f, 3)), props=((BOOK, BOX_X + 6, BOX_Y + 6),))
-    return Pose(x, ground, look=1, look_up=True, lift=breathe * 2)
+        return Pose(x, ground=ground, look=round(wave(f, 3)), props=((BOOK, BOX_X + 6, BOX_Y + 6),))
+    return Pose(x, ground=ground, look=1, look_up=True, lift=breathe * 2)

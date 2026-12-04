@@ -73,3 +73,11 @@ def test_preview_renders_the_team_screen(tmp_path: Path) -> None:
 def test_preview_all_includes_the_team_screen(tmp_path: Path) -> None:
     assert cli.main(["preview", "all", "--out", str(tmp_path)]) == 0
     assert (tmp_path / "at-work.gif").exists() and (tmp_path / "reading.gif").exists()
+
+
+@pytest.mark.parametrize("team", ["0", "-1", "2", "many"])
+def test_preview_refuses_a_team_smaller_than_the_team_screen_ever_shows(tmp_path: Path, team: str) -> None:
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["preview", "at_work", "--team", team, "--out", str(tmp_path)])
+    assert stop.value.code == 2
+    assert not (tmp_path / "at-work.gif").exists()
