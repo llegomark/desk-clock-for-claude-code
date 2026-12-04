@@ -70,7 +70,8 @@ along: pushing, then committing, testing, checking, building, installing, review
 ### When Claude needs you
 
 NEEDS YOU and QUESTION blink inside a frame, and win over whatever any other session is doing. The badge in the
-corner (**+1**) counts the other sessions that are also waiting for you.
+corner (**+1**) counts the other sessions that are also waiting for you: finished, asking, or stopped on an error or a
+limit.
 
 <table>
   <tr>
@@ -89,10 +90,10 @@ corner (**+1**) counts the other sessions that are also waiting for you.
       When three or more sessions are working at once, the clock stops jumping between them and shows the team: how
       many are at work, that many Clawds (up to five), and your usage. One account means one set of usage numbers,
       whichever session reports them.<br><br>
-      The picture changes only when the count or the numbers do. It doesn't say which session is doing what: each
-      Clawd keeps to its own task.<br><br>
+      The picture changes only when the count, the badge or the numbers do. It doesn't say which session is doing
+      what: each Clawd keeps to its own task.<br><br>
       An alert from any session still takes over with its project name. The badge (<b>+1</b>) counts the sessions
-      that have finished and are waiting for you.
+      waiting for you: finished, or stopped on an error or a limit.
     </td>
   </tr>
 </table>
@@ -178,8 +179,8 @@ Settings in `~/.config/deskclock/config.toml`:
 - `show_project = false` hides the project name.
 - `uploads_per_hour` sets the target hourly upload budget (default 60).
 - `max_uploads_per_hour` sets the hard cap (default 120). The clock's flash wears with every upload.
-  - Past the target, a new activity word waits, but a picture is still sent for an alert, for YOUR TURN, and whenever
-    the usage numbers on the clock fall more than 2 points behind.
+  - Past the target, a new activity word waits, but a picture is still sent for an alert, for YOUR TURN, when one
+    more session is waiting for you, and whenever the usage numbers on the clock fall more than 2 points behind.
   - Past the cap, only alerts are sent.
 
 ## Uninstall

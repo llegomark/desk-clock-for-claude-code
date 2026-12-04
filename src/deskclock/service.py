@@ -108,13 +108,15 @@ class Service:
 
     def budget(self, screen: model.Screen) -> bool:
         """May a picture for `screen` be sent now? Under the hourly target, yes. Past it, for an alert, for YOUR TURN,
-        or when the numbers on the clock have fallen behind. Past the cap, for an alert only."""
+        when one more session is waiting for the owner (the badge), or when the numbers on the clock have fallen
+        behind. Past the cap, for an alert only."""
         sent = self.album.uploads_in_last_hour()
         if sent < self.config.uploads_per_hour or screen.activity in model.ALERTS:
             return True
         if sent < self.config.max_uploads_per_hour:
             behind = self.shown is None or not numbers_close(self.shown, screen)
-            return screen.activity == model.YOUR_TURN or behind
+            more_waiting = self.shown is not None and screen.waiting > self.shown.waiting
+            return screen.activity == model.YOUR_TURN or more_waiting or behind
         return False
 
     def on_clock(self, screen: model.Screen) -> str | None:

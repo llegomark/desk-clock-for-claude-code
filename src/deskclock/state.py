@@ -14,7 +14,7 @@ Aging, by the time since a session's last event:
 Choosing: sessions whose status line has never run (unwatched runs) don't count. An alert wins, NEEDS YOU before
 QUESTION, newest first; otherwise, when TEAM_FROM (3) or more sessions are working, the team screen (AT WORK, no
 project, ``team`` = how many); otherwise the newest session that isn't resting; otherwise RESTING. ``waiting`` counts
-the other sessions that want the owner (YOUR TURN or an alert).
+the other sessions that want the owner (YOUR TURN, ERROR, LIMIT or an alert); on the team screen, all of them.
 """
 
 from __future__ import annotations
@@ -33,6 +33,8 @@ from deskclock.model import (
     ALERTS,
     ALL_ACTIVITIES,
     AT_WORK,
+    ERROR,
+    LIMIT,
     NEEDS_YOU,
     OOPS,
     QUESTION,
@@ -57,7 +59,7 @@ MAX_FILE_BYTES = 64 * 1024  # the reporter's files are a few hundred bytes
 
 _PROJECT = re.compile(r"[A-Za-z0-9._-]{0,20}")
 _WINDOWS = ("five_hour", "seven_day")
-_WANTS_OWNER = (YOUR_TURN, NEEDS_YOU, QUESTION)
+_WANTS_OWNER = (YOUR_TURN, NEEDS_YOU, QUESTION, ERROR, LIMIT)  # sessions waiting for the owner, for the badge
 _WORKING_SCREENS = (*WORKING_ACTIVITIES, AT_WORK)  # changes among these wait for Steady's dwell
 # O_NOFOLLOW refuses symlinks; O_NONBLOCK keeps a pipe from blocking the open (fstat then rejects it).
 _READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC

@@ -125,7 +125,7 @@ class Screen:
 
     activity: str
     project: str = ""
-    waiting: int = 0  # other interactive sessions waiting with YOUR TURN
+    waiting: int = 0  # other interactive sessions waiting for the owner: YOUR TURN, ERROR, LIMIT or an alert
     five_hour: Row = Row(None, "")
     seven_day: Row = Row(None, "")
     team: int = 0  # on the team screen: how many sessions are working; 0 on every other screen

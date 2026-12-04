@@ -77,8 +77,8 @@ def test_close_enough() -> None:
     assert not close_enough(screen(model.READING), screen(model.EDITING))
 
 
-def team(n: int, five: int = 43) -> model.Screen:
-    return model.Screen(model.AT_WORK, "", 0, model.Row(five, "2H"), model.Row(15, "5D"), team=n)
+def team(n: int, five: int = 43, waiting: int = 0) -> model.Screen:
+    return model.Screen(model.AT_WORK, "", waiting, model.Row(five, "2H"), model.Row(15, "5D"), team=n)
 
 
 def test_a_different_team_count_is_not_close_enough() -> None:
@@ -146,6 +146,16 @@ def test_past_the_target_a_new_activity_never_brings_back_older_numbers(tmp_path
     service.apply(screen(model.RUNNING, five=96), 2)  # the target is reached
     service.apply(screen(model.READING, five=96), 3)  # READING@90 is on the clock, but 6 points behind
     assert service.shown == screen(model.RUNNING, five=96)  # the word waits for the budget; the numbers stay right
+    assert len(album.uploads) == 3
+
+
+def test_past_the_target_a_session_that_finishes_still_reaches_the_badge(tmp_path: Path) -> None:
+    service, album = make(tmp_path, per_hour=2, cap=10)
+    service.apply(team(3), 0)
+    service.apply(screen(model.READING), 1)  # the target is reached
+    service.apply(team(3), 5)  # on the clock already
+    service.apply(team(3, waiting=1), 6)  # a fourth session has finished: the badge must show it
+    assert service.shown == team(3, waiting=1)
     assert len(album.uploads) == 3
 
 

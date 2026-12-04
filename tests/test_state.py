@@ -299,6 +299,21 @@ def test_an_alert_beats_the_team(alert: str) -> None:
     assert (screen.activity, screen.project, screen.team) == (alert, "asks", 0)
 
 
+@pytest.mark.parametrize("stopped", [ERROR, LIMIT])
+def test_a_stopped_session_shows_in_the_team_badge(stopped: str) -> None:
+    screen = decide_now(
+        *(session(k, READING, age=(4 + i) * MIN) for i, k in enumerate("abc")),
+        session("x", stopped, age=1, project="broke"),
+    )
+    assert (screen.activity, screen.team, screen.waiting) == (AT_WORK, 3, 1)
+
+
+@pytest.mark.parametrize("stopped", [ERROR, LIMIT])
+def test_a_stopped_session_counts_as_waiting_beside_one_session(stopped: str) -> None:
+    screen = decide_now(session("a", READING, age=1, project="one"), session("x", stopped, age=5 * MIN))
+    assert (screen.activity, screen.project, screen.waiting) == (READING, "one", 1)
+
+
 def test_unwatched_sessions_do_not_join_the_team() -> None:
     screen = decide_now(
         session("a", READING, age=1, project="one"),
