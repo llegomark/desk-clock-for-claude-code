@@ -2,6 +2,11 @@
 
 **Unofficial.** Not made by, affiliated with or endorsed by Anthropic or GeekMagic.
 
+<p align="center">
+  <img src="docs/screens/tour.gif" width="480" alt="The clock through a Claude Code session: thinking, reading, editing, testing, a permission prompt, committing, pushing, then your turn">
+</p>
+<p align="center"><sub>A Claude Code session on the clock, about 3 seconds per screen.</sub></p>
+
 A GeekMagic **SmallTV-Ultra** desk clock shows, at a glance:
 
 - **what Claude Code is doing right now:** reading, searching, writing, editing, running, testing, checking,
@@ -14,17 +19,77 @@ A GeekMagic **SmallTV-Ultra** desk clock shows, at a glance:
 Clawd, Claude Code's mascot, redrawn here as original pixel art, acts out each activity on the seawall of an animated
 Manila Bay sunset.
 
-```
-┌────────────────────────────┐
-│ EDITING                    │  what Claude is doing
-│ MY-PROJECT                 │  in which project
-│      ☀    sunset bay       │
-│ ▀▀▀▀ Clawd at a laptop ▀▀▀ │
-├────────────────────────────┤
-│ 5H   43% ████░░░░      2H  │  % used, time until reset
-│ WK   15% █░░░░░░░      5D  │
-└────────────────────────────┘
-```
+## What Claude does, on the clock
+
+Each picture below is exactly what the program sends to the clock: 240 × 240 pixels, on a 10-second loop. The numbers
+and the project name are examples. `scripts/screens.py` renders them.
+
+The top shows what Claude is doing, and in which project. The bottom shows your usage limits: **5H** is the 5-hour
+limit and **WK** the weekly one. Each is shown as % used (green under 50, amber from 50, red from 80), with the time
+until it resets on the right.
+
+### While Claude works
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screens/thinking.gif" width="240" alt="THINKING: Clawd with a thought bubble"><br><b>THINKING</b><br>You sent a prompt</td>
+    <td align="center"><img src="docs/screens/reading.gif" width="240" alt="READING: Clawd reading a book"><br><b>READING</b><br>Reads a file</td>
+    <td align="center"><img src="docs/screens/searching.gif" width="240" alt="SEARCHING: Clawd with a magnifying glass"><br><b>SEARCHING</b><br>Searches the code</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screens/editing.gif" width="240" alt="EDITING: Clawd typing on a laptop"><br><b>EDITING</b><br>Edits a file</td>
+    <td align="center"><img src="docs/screens/running.gif" width="240" alt="RUNNING: Clawd at a terminal"><br><b>RUNNING</b><br>Runs a shell command</td>
+    <td align="center"><img src="docs/screens/testing.gif" width="240" alt="TESTING: Clawd ticking a clipboard"><br><b>TESTING</b><br>pytest, jest, go test, npm test…</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screens/committing.gif" width="240" alt="COMMITTING: Clawd stamping a box"><br><b>COMMITTING</b><br><code>git commit</code></td>
+    <td align="center"><img src="docs/screens/pushing.gif" width="240" alt="PUSHING: Clawd waving off a rocket"><br><b>PUSHING</b><br><code>git push</code>, <code>gh pr create</code></td>
+    <td align="center"><img src="docs/screens/browsing.gif" width="240" alt="BROWSING: Clawd with a globe"><br><b>BROWSING</b><br>Fetches or searches the web</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screens/delegating.gif" width="240" alt="DELEGATING: little helpers walking beside Clawd"><br><b>DELEGATING</b><br>Hands work to a subagent</td>
+    <td align="center"><img src="docs/screens/planning.gif" width="240" alt="PLANNING: Clawd holding a clipboard"><br><b>PLANNING</b><br>Plan mode, to-do lists</td>
+    <td align="center"><img src="docs/screens/tidying.gif" width="240" alt="TIDYING: Clawd sweeping"><br><b>TIDYING</b><br>Compacts the conversation</td>
+  </tr>
+</table>
+
+More words for more of Claude's work:
+
+- **WRITING:** a new file.
+- **CHECKING:** linters, formatters and type checkers (ruff, mypy, eslint, tsc, phpstan…).
+- **BUILDING:** make, docker build, npm run build…
+- **INSTALLING:** npm install, uv add, pip install, composer…
+- **REVIEWING:** git status, diff and log, gh pr view.
+- **WORKING:** MCP and other tools.
+- **READY:** a session has just started.
+
+When one command does several things, such as `pytest && git commit && git push`, the clock shows the step furthest
+along: pushing, then committing, testing, checking, building, installing, reviewing, running.
+
+### When Claude needs you
+
+NEEDS YOU and QUESTION blink inside a frame, and win over whatever any other session is doing. The badge in the
+corner (**+1**) counts the other sessions that are also waiting for you.
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screens/needs-you.gif" width="240" alt="NEEDS YOU: Clawd hopping with a red sign with an exclamation mark"><br><b>NEEDS YOU</b><br>A permission prompt is waiting</td>
+    <td align="center"><img src="docs/screens/question.gif" width="240" alt="QUESTION: Clawd raising a sign with a question mark"><br><b>QUESTION</b><br>Claude asks you something</td>
+    <td align="center"><img src="docs/screens/your-turn.gif" width="240" alt="YOUR TURN: Clawd sitting down and waving"><br><b>YOUR TURN</b><br>Claude has finished</td>
+  </tr>
+</table>
+
+### And the rest
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screens/oops.gif" width="240" alt="OOPS: Clawd dizzy"><br><b>OOPS</b><br>A tool call failed (for 3 s)</td>
+    <td align="center"><img src="docs/screens/limit.gif" width="240" alt="LIMIT: Clawd asleep, with the 5-hour limit at 100%"><br><b>LIMIT</b><br>Stopped at a usage limit</td>
+    <td align="center"><img src="docs/screens/resting.gif" width="240" alt="RESTING: Clawd strolling the seawall"><br><b>RESTING</b><br>Nothing going on</td>
+  </tr>
+</table>
+
+**ERROR** looks like OOPS, under its own banner, and stays: Claude Code stopped on an error that isn't a limit.
 
 ## How it works, and what it can see
 
@@ -110,6 +175,7 @@ uv tool uninstall desk-clock-for-claude-code
 ```bash
 uv sync
 uv run pytest -q && uv run ruff check && uv run ruff format --check && uv run mypy
+uv run python scripts/screens.py    # after changing the art: re-render the README pictures in docs/screens/
 ```
 
 ## Licence

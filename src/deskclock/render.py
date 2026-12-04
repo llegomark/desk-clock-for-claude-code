@@ -122,12 +122,14 @@ def frame(screen: model.Screen, f: int) -> Image.Image:
 TRANSPARENT = 255  # palette index kept free for "same as the frame before"
 
 
-def encode(frames: list[Image.Image]) -> bytes:
-    """A looping GIF of `frames`, sharing one palette. Every frame after the first leaves the pixels that didn't change
-    transparent, so the clock gets a file a fraction of the size."""
-    sample = Image.new("RGB", (SIZE, SIZE * 4))
-    for k, f in enumerate((0, len(frames) // 4, len(frames) // 2, 3 * len(frames) // 4)):
-        sample.paste(frames[f], (0, SIZE * k))
+def encode(frames: list[Image.Image], samples: int = 4) -> bytes:
+    """A looping GIF of `frames`, sharing one palette made from `samples` frames spread evenly through them. Every
+    frame after the first leaves the pixels that didn't change transparent, so the clock gets a file a fraction of the
+    size."""
+    width, height = frames[0].size
+    sample = Image.new("RGB", (width, height * samples))
+    for k in range(samples):
+        sample.paste(frames[k * len(frames) // samples], (0, height * k))
     palette = sample.quantize(colors=200, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
     indexed = [f.quantize(palette=palette, dither=Image.Dither.NONE) for f in frames]
     raw_palette = palette.getpalette() or []
