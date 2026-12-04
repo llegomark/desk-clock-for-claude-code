@@ -64,7 +64,7 @@ reply.
 ## Install
 
 ```bash
-git clone <this repository> && cd desk-clock-for-claude-code
+git clone https://github.com/llegomark/desk-clock-for-claude-code && cd desk-clock-for-claude-code
 uv tool install .
 deskclock setup --clock http://<the clock's IP> --start
 ```
