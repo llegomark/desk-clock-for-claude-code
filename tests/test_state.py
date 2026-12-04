@@ -314,6 +314,16 @@ def test_a_stopped_session_counts_as_waiting_beside_one_session(stopped: str) ->
     assert (screen.activity, screen.project, screen.waiting) == (READING, "one", 1)
 
 
+@pytest.mark.parametrize("age", [1.0, 5.0])  # OOPS itself, then the activity before it
+def test_a_session_that_just_failed_a_tool_call_stays_in_the_team(age: float) -> None:
+    screen = decide_now(
+        session("a", READING, age=1),
+        session("b", EDITING, age=2),
+        session("c", OOPS, age=age, prev=WRITING),
+    )
+    assert (screen.activity, screen.team) == (AT_WORK, 3)
+
+
 def test_unwatched_sessions_do_not_join_the_team() -> None:
     screen = decide_now(
         session("a", READING, age=1, project="one"),
@@ -729,3 +739,9 @@ def test_moving_between_the_team_and_one_session_waits_like_working_changes() ->
     assert steady.pick(Screen(READING, "one"), T + 1).activity == AT_WORK
     assert steady.pick(Screen(READING, "one"), T + 3) == Screen(READING, "one")
     assert steady.pick(Screen(AT_WORK, team=3), T + 4).activity == READING
+
+
+@pytest.mark.parametrize("field", ["activity", "prev"])
+def test_load_never_accepts_the_team_screen_from_a_file(runtime: Path, field: str) -> None:
+    session_file(runtime, "a1", **{field: AT_WORK})
+    assert load(runtime, NOW)[0] == []  # the file is skipped, as for any unknown activity

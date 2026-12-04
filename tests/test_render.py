@@ -111,3 +111,26 @@ def test_seven_at_work_differs_from_five_only_in_the_word() -> None:
 def test_one_more_session_adds_a_clawd_on_the_seawall() -> None:
     three, four = (render.frame(model.Screen(model.AT_WORK, team=n), 11) for n in (3, 4))
     assert ImageChops.difference(three, four).getbbox()[3] > 120  # type: ignore[index]
+
+
+@pytest.mark.parametrize("team", [3, 4, 5, 7])
+def test_every_team_clawd_is_drawn_inside_the_scene(team: int) -> None:
+    for f in range(0, clawd.LOOP, 5):
+        bare = Image.new("RGB", (240, 240))
+        drawn = bare.copy()
+        clawd.place_team(drawn, team, f)
+        box = ImageChops.difference(bare, drawn).getbbox()
+        assert box is not None
+        left, top, right, bottom = box
+        assert left > 0 and right < 240, f"frame {f}: {box} touches a side"
+        assert top > 40 and bottom <= render.PANEL_TOP, f"frame {f}: {box} reaches the header or the panel"
+
+
+@pytest.mark.parametrize(("team", "waiting"), [(12, 3), (99, 12)])
+def test_the_team_word_stays_clear_of_the_badge(team: int, waiting: int) -> None:
+    with_badge = render.frame(model.Screen(model.AT_WORK, "", waiting, team=team), 0)
+    without = render.frame(model.Screen(model.AT_WORK, "", 0, team=team), 0)
+    badge = ImageChops.difference(with_badge, without).getbbox()
+    assert badge is not None and badge[3] <= 40
+    short = render.frame(model.Screen(model.AT_WORK, "", 0, team=3), 0)  # "3 AT WORK" ends well left of it
+    assert ImageChops.difference(without.crop(badge), short.crop(badge)).getbbox() is None
