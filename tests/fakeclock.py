@@ -58,6 +58,7 @@ class FakeClock:
         self._fail = 0
         self._fail_matching = ""
         self._truncate: int | None = None
+        self._upload_answer: bytes | None = None  # None: answer an upload with the file list, as the real clock does
         self._redirect = False
         self._garble = False
         self._server: ThreadingHTTPServer | None = None
@@ -71,6 +72,11 @@ class FakeClock:
         nothing."""
         with self._lock:
             self._fail, self._fail_matching = count, matching
+
+    def answer_uploads_with(self, answer: bytes) -> None:
+        """Answer uploads with `answer` instead of the file list."""
+        with self._lock:
+            self._upload_answer = answer
 
     def truncate_next_upload(self, keep: int) -> None:
         """The next upload stores only its first `keep` bytes (a short copy) but answers as if all went well."""
@@ -246,7 +252,9 @@ class FakeClock:
             data, self._truncate = data[: self._truncate], None
         data = data[: max(0, self.free)]  # a full flash keeps a short copy
         self.files[name] = data
-        return 200, "text/plain", b"OK"
+        if self._upload_answer is not None:
+            return 200, "text/plain", self._upload_answer
+        return 200, "text/html", self.filelist_html().encode()  # the real clock answers with its file list
 
 
 def _json(value: dict[str, Any]) -> tuple[int, str, bytes]:

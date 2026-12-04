@@ -174,11 +174,17 @@ def test_list_images(fake: FakeClock, clock: Clock) -> None:
 # Writing to the clock ---------------------------------------------------------------------------------------------
 
 
-def test_upload_stores_exact_bytes_and_reads_them_back(fake: FakeClock, clock: Clock) -> None:
+def test_upload_stores_exact_bytes_and_checks_the_listed_size(fake: FakeClock, clock: Clock) -> None:
     data = pic("a", 5_000)
     clock.upload("dc-a.gif", data)
     assert fake.files == {"dc-a.gif": data}
-    assert fake.log == [UPLOAD, "GET /image/dc-a.gif"]
+    assert fake.log == [UPLOAD]  # the clock's answer to an upload is its file list: no read-back needed
+
+
+def test_upload_lists_again_when_the_answer_holds_no_list(fake: FakeClock, clock: Clock) -> None:
+    fake.answer_uploads_with(b"OK")
+    clock.upload("dc-a.gif", pic("a", 5_000))
+    assert fake.log == [UPLOAD, LIST]
 
 
 def test_upload_short_copy_is_deleted_and_raises(fake: FakeClock, clock: Clock) -> None:
@@ -186,7 +192,7 @@ def test_upload_short_copy_is_deleted_and_raises(fake: FakeClock, clock: Clock) 
     with pytest.raises(ClockError):
         clock.upload("dc-a.gif", pic("a", 5_000))
     assert "dc-a.gif" not in fake.files
-    assert fake.log == [UPLOAD, "GET /image/dc-a.gif", "GET /delete?file=%2Fimage%2Fdc-a.gif"]
+    assert fake.log == [UPLOAD, "GET /delete?file=%2Fimage%2Fdc-a.gif"]
 
 
 def test_upload_answered_with_a_redirect_is_checked_not_followed(fake: FakeClock, clock: Clock) -> None:
@@ -402,7 +408,7 @@ def test_ensure_uploads_a_new_picture(fake: FakeClock, clock: Clock, ticker: Tic
     name = Album(clock, now=ticker).ensure(data)
     assert name == named(data)
     assert fake.files[name] == data
-    assert fake.log == [LIST, SPACE, UPLOAD, f"GET /image/{name}"]
+    assert fake.log == [LIST, SPACE, UPLOAD]
 
 
 def test_ensure_again_sends_nothing(fake: FakeClock, clock: Clock, ticker: Ticker) -> None:
@@ -429,16 +435,18 @@ def test_ensure_accepts_the_clocks_size_rounding_either_way(ticker: Ticker) -> N
 
 def test_an_upload_whose_check_failed_is_not_trusted(fake: FakeClock, clock: Clock, ticker: Ticker) -> None:
     album = Album(clock, now=ticker)
+    album.ensure(pic("z"))  # the listing is known from here on
     data = pic("a")
-    fake.fail_next(matching="GET /image/")
+    fake.answer_uploads_with(b"OK")
+    fake.fail_next(matching="GET /filelist")
     with pytest.raises(ClockError):
         album.ensure(data)
-    assert fake.files[named(data)] == data  # stored, but never read back
+    assert fake.files[named(data)] == data  # stored, but its size never checked
     with pytest.raises(ClockError):
         album.show(named(data))
     assert album.on_clock(data) is None
     assert album.ensure(data) == named(data)
-    assert fake.count(UPLOAD) == 2  # sent again and checked, rather than trusted
+    assert fake.count(UPLOAD) == 3  # sent again and checked, rather than trusted
     assert deletes(fake) == [f"GET /delete?file=%2Fimage%2F{named(data)}"]
     assert fake.count("GET /set") == 0
 
@@ -450,7 +458,7 @@ def test_ensure_replaces_a_damaged_copy_from_an_earlier_run(ticker: Ticker) -> N
         album.show(album.ensure(pic("b")))  # the screen is known, so the damaged copy isn't playing
         album.ensure(data)
         assert fake.files[named(data)] == data
-        assert fake.log[-3:] == [f"GET /delete?file=%2Fimage%2F{named(data)}", UPLOAD, f"GET /image/{named(data)}"]
+        assert fake.log[-2:] == [f"GET /delete?file=%2Fimage%2F{named(data)}", UPLOAD]
         assert fake.violations == []
 
 
@@ -713,3 +721,15 @@ def test_failed_upload_counts_toward_the_budget(fake: FakeClock, clock: Clock, t
     with pytest.raises(ClockError):
         album.ensure(pic("a"))
     assert album.uploads_in_last_hour() == 1
+
+
+def test_keep_marks_a_picture_used_so_it_is_not_evicted_next(fake: FakeClock, clock: Clock, ticker: Ticker) -> None:
+    album = Album(clock, max_files=3, now=ticker)
+    alert, c, a, b = pic("alert"), pic("c"), pic("a"), pic("b")
+    album.ensure(alert)  # sent ahead of time: the oldest of ours
+    album.ensure(c)
+    album.show(album.ensure(a))
+    assert album.keep(alert) == named(alert)
+    assert album.keep(pic("missing")) is None
+    album.ensure(b)  # one must go: without keep() it would be the alert, now it is c
+    assert named(alert) in fake.files and named(c) not in fake.files

@@ -219,7 +219,7 @@ class Service:
             return
         for activity in PREWARM:
             screen = model.Screen(activity, shown.project, 0, shown.five_hour, shown.seven_day)
-            if self.on_clock(screen) or self.nearest_on_clock(screen):
+            if self.album.keep(self.pictures.get(screen)) or self.nearest_on_clock(screen):
                 continue
             if self.album.uploads_in_last_hour() >= self.config.uploads_per_hour:
                 return

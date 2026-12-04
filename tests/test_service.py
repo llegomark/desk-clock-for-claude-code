@@ -24,6 +24,9 @@ class FakeAlbum:
         name = self.name_for(data)
         return name if name in self.files else None
 
+    def keep(self, data: bytes) -> str | None:
+        return self.on_clock(data)
+
     def ensure(self, data: bytes) -> str:
         if self.fail:
             raise ClockError("clock away")

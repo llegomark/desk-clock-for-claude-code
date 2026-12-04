@@ -157,8 +157,12 @@ class Clock:
     # Pictures ------------------------------------------------------------------------------------------------------
 
     def upload(self, name: str, data: bytes) -> None:
-        """Store `data` as /image/<name> and read it back. A copy that differs (the clock has kept short copies) is
-        deleted, and ClockError is raised. Never call this for the picture being shown."""
+        """Store `data` as /image/<name>, then check the clock lists it at its full size. A copy listed at another
+        size is deleted, and ClockError is raised. Never call this for the picture being shown.
+
+        Reading the file back is no check on this firmware: on the owner's clock (Ultra-V9.0.54), downloads of more
+        than a few KB were often cut off part-way while the stored file was whole. The clock answers an upload with
+        its file list, so the size check usually costs no extra request."""
         _check_ours(name)
         if not data:
             raise ValueError("no picture to upload")
@@ -174,11 +178,15 @@ class Clock:
             )
         )
         headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
-        # A redirect here would only be the upload page sending us back to the file list: the read-back decides.
-        self._request("/doUpload?dir=" + IMAGE_DIR, body=body, headers=headers, done_on_redirect=True)
-        copy = self._request(IMAGE_DIR + name)
-        if copy != data:
-            problem = f"{name}: the clock kept {len(copy)} of {len(data)} bytes"
+        answer = self._request("/doUpload?dir=" + IMAGE_DIR, body=body, headers=headers, done_on_redirect=True)
+        listed = parse_filelist(answer.decode("utf-8", "replace"))
+        if name not in listed:  # no list in the answer (or it was cut short): ask for it
+            listed = self.list_images()
+        kb = listed.get(name)
+        if kb is None:
+            raise ClockError(f"{name}: not on the clock after the upload")
+        if not _kb_matches(kb, len(data)):
+            problem = f"{name}: the clock lists {kb} KB for a {len(data)}-byte picture"
             try:
                 self.delete(name)
             except ClockError as e:
@@ -335,6 +343,14 @@ class Album:
         """The name of `data` on the clock, as far as we know without asking it; else None."""
         name = self.name_for(data)
         return name if self._files is not None and self._holds(name, len(data)) else None
+
+    def keep(self, data: bytes) -> str | None:
+        """Like on_clock(), and counts as a use: a picture kept ready (an alert sent ahead of time) is then not the
+        next one evicted. No request."""
+        name = self.on_clock(data)
+        if name is not None:
+            self._touch(name)
+        return name
 
     def uploads_in_last_hour(self) -> int:
         """Uploads tried in the last hour, failed ones included (they wrote to the flash too)."""
