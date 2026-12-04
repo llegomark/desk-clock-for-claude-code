@@ -20,13 +20,14 @@ class FakeAlbum:
         self.uploads: list[str] = []
         self.shows: list[str] = []
         self.fail = False
+        self.listed = True  # False: like a fresh Album, it hasn't asked the clock what it holds yet
 
     def name_for(self, data: bytes) -> str:
         return f"dc-{abs(hash(data)) % 10**12:012d}.gif"
 
     def on_clock(self, data: bytes) -> str | None:
         name = self.name_for(data)
-        return name if name in self.files else None
+        return name if self.listed and name in self.files else None
 
     def keep(self, data: bytes) -> str | None:
         return self.on_clock(data)
@@ -34,6 +35,7 @@ class FakeAlbum:
     def ensure(self, data: bytes) -> str:
         if self.fail:
             raise ClockError("clock away")
+        self.listed = True
         name = self.name_for(data)
         if name not in self.files:
             self.files[name] = data
@@ -46,6 +48,10 @@ class FakeAlbum:
         self.shows.append(name)
 
     def uploads_in_last_hour(self) -> int:
+        return len(self.uploads)
+
+    @property
+    def uploads_total(self) -> int:
         return len(self.uploads)
 
 
@@ -207,6 +213,32 @@ def test_with_project_names_hidden_alerts_are_prepared_on_the_team_screen(tmp_pa
     for _ in range(4):
         service.prewarm(team(4))
     assert len(album.uploads) == 4  # the team picture and the three alerts, which carry no project either
+
+
+def test_after_a_restart_a_picture_already_on_the_clock_is_not_logged_as_sent(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    service, album = make(tmp_path)
+    album.files[album.name_for(service.pictures.get(screen()))] = b"left by the last run"
+    album.listed = False
+    with caplog.at_level(logging.INFO, logger="deskclock"):
+        service.apply(screen(), 0)
+    assert service.shown == screen() and album.uploads == []
+    assert "showing READING" in caplog.text and "sent" not in caplog.text
+
+
+def test_an_alert_already_on_the_clock_is_not_logged_as_prepared(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    service, album = make(tmp_path)
+    for activity in (model.NEEDS_YOU, model.QUESTION, model.YOUR_TURN):
+        alert = model.Screen(activity, "p", 0, model.Row(43, "2H"), model.Row(15, "5D"))
+        album.files[album.name_for(service.pictures.get(alert))] = b"left by the last run"
+    album.listed = False
+    with caplog.at_level(logging.INFO, logger="deskclock"):
+        for _ in range(3):
+            service.prewarm(screen())
+    assert album.uploads == [] and "prepared" not in caplog.text
 
 
 def test_alerts_are_prepared_ahead_one_per_step(tmp_path: Path) -> None:

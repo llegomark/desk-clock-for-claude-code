@@ -335,6 +335,7 @@ class Album:
         self._used: dict[str, int] = {}  # name → when last shown or uploaded (a counter)
         self._tick = 0
         self._uploads: deque[float] = deque()
+        self._uploads_total = 0
 
     def name_for(self, data: bytes) -> str:
         return f"{self.prefix}{hashlib.sha256(data).hexdigest()[:12]}.gif"
@@ -351,6 +352,12 @@ class Album:
         if name is not None:
             self._touch(name)
         return name
+
+    @property
+    def uploads_total(self) -> int:
+        """Uploads tried since this Album was made, failed ones included. Unlike uploads_in_last_hour() it never
+        drops one, so comparing it before and after ensure() tells whether ensure() uploaded."""
+        return self._uploads_total
 
     def uploads_in_last_hour(self) -> int:
         """Uploads tried in the last hour, failed ones included (they wrote to the flash too)."""
@@ -502,6 +509,7 @@ class Album:
         self._fresh.add(name)
         self._suspect.add(name)
         self._uploads.append(self._now())
+        self._uploads_total += 1
         self.clock.upload(name, data)
         self._suspect.discard(name)
         self._files[name] = (len(data) + 512) // 1024

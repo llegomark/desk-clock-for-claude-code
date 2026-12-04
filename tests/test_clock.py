@@ -715,6 +715,17 @@ def test_uploads_in_the_last_hour(fake: FakeClock, clock: Clock, ticker: Ticker)
     assert album.uploads_in_last_hour() == 1
 
 
+def test_uploads_total_counts_every_upload_and_never_forgets(fake: FakeClock, clock: Clock, ticker: Ticker) -> None:
+    album = Album(clock, now=ticker)
+    assert album.uploads_total == 0
+    album.ensure(pic("a"))
+    album.ensure(pic("a"))  # already there: not an upload
+    album.ensure(pic("b"))
+    assert album.uploads_total == 2
+    ticker.advance(3_601)
+    assert (album.uploads_in_last_hour(), album.uploads_total) == (0, 2)
+
+
 def test_failed_upload_counts_toward_the_budget(fake: FakeClock, clock: Clock, ticker: Ticker) -> None:
     album = Album(clock, now=ticker)
     fake.truncate_next_upload(10)

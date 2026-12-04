@@ -182,12 +182,19 @@ class Service:
         )
 
     def send_and_show(self, screen: model.Screen, now: float) -> None:
+        """Send the picture unless it turns out to be on the clock already (as after a restart, before the first
+        listing), then show it."""
         started = time.monotonic()
+        before = self.album.uploads_total
         name = self.album.ensure(self.pictures.get(screen))
         self.switch(screen, name, now)
-        log.info(
-            "sent %s in %.1fs (%d sent this hour)", name, time.monotonic() - started, self.album.uploads_in_last_hour()
-        )
+        if self.album.uploads_total > before:
+            log.info(
+                "sent %s in %.1fs (%d sent this hour)",
+                name,
+                time.monotonic() - started,
+                self.album.uploads_in_last_hour(),
+            )
 
     def step(self) -> None:
         now = self.now()
@@ -239,9 +246,11 @@ class Service:
                 continue
             if self.album.uploads_in_last_hour() >= self.config.uploads_per_hour // 2:
                 return
+            before = self.album.uploads_total
             self.album.ensure(self.pictures.get(screen))
-            log.info("prepared %s ahead of time", activity)
-            return  # one per step, so a real change is never kept waiting long
+            if self.album.uploads_total > before:
+                log.info("prepared %s ahead of time", activity)
+                return  # one upload per step, so a real change is never kept waiting long
         self.prewarmed = key
 
 
