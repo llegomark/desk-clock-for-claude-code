@@ -10,6 +10,7 @@ Aging, by the time since a session's last event:
 - OOPS shows for 3 s, then the activity before it (THINKING if there is none, or if it was OOPS or an alert, which
   the OOPS event cleared), aged like a working activity.
 - Everything else rests after 30 min.
+- A session whose event is more than 10 min in the future rests: this clock has been set back, or its was ahead.
 
 Choosing: sessions whose status line has never run (unwatched runs) don't count. An alert wins, NEEDS YOU before
 QUESTION, newest first; otherwise, when TEAM_FROM (3) or more sessions are working, the team screen (AT WORK, no
@@ -20,6 +21,7 @@ the other sessions that want the owner (YOUR TURN, ERROR, LIMIT or an alert); on
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import math
 import os
@@ -54,6 +56,9 @@ ALERT_FOR = 30 * 60.0  # an alert stays an alert this long, then becomes YOUR TU
 YOUR_TURN_UNTIL = 2 * 3600.0  # ...until it is this old, then RESTING
 QUIET_AFTER = 30 * 60.0  # every other activity rests after this long without an event
 STALE_AFTER = 24 * 3600.0  # session files older than this are deleted
+ENDED_FOR = 5 * 60.0  # an ended session (the reporter rests it at SessionEnd) is deleted after this long
+TEMP_FOR = 3600.0  # a reporter's temporary file this old was left by a killed hook, and is deleted
+FUTURE_SLACK = 10 * 60.0  # an event further in the future than this can't be trusted
 USAGE_OLD_AFTER = 6 * 3600.0  # usage data older than this is dimmed
 MAX_FILE_BYTES = 64 * 1024  # the reporter's files are a few hundred bytes
 
@@ -140,6 +145,8 @@ def _effective(session: Session, now: float) -> str:
     """What ``session`` is doing at ``now``, after aging."""
     age = now - session.at
     activity = session.activity
+    if age < -FUTURE_SLACK:
+        return RESTING
     if activity in ALERTS:
         if age < ALERT_FOR:
             return activity
@@ -189,10 +196,15 @@ def _load_sessions(folder: Path, now: float) -> list[Session]:
     except OSError:
         return []
     sessions: list[Session] = []
+    doomed: list[str] = []
     try:
         with os.scandir(dir_fd) as entries:
             for entry in entries:
                 name = entry.name
+                if _is_temporary(name):
+                    if _old_temporary(name, dir_fd, now):
+                        doomed.append(name)
+                    continue
                 if name.startswith(".") or not name.endswith(".json"):
                     continue
                 try:
@@ -202,14 +214,54 @@ def _load_sessions(folder: Path, now: float) -> list[Session]:
                 if not stat.S_ISREG(info.st_mode):
                     continue  # symlinks, folders, pipes: not the reporter's, never read or deleted
                 session = _parse_session(name.removesuffix(".json"), _read(name, dir_fd))
-                if now - (info.st_mtime if session is None else session.at) > STALE_AFTER:
-                    with contextlib.suppress(OSError):
-                        os.unlink(name, dir_fd=dir_fd)
+                if _expired(session, info.st_mtime, now):
+                    doomed.append(name)
                 elif session is not None:
                     sessions.append(session)
+        if doomed:
+            _delete(dir_fd, doomed, now)
     finally:
         os.close(dir_fd)
     return sorted(sessions, key=lambda s: s.key)
+
+
+def _expired(session: Session | None, mtime: float, now: float) -> bool:
+    """A file to delete: its event (or mtime, when it can't be read) is over a day old, or its session has ended."""
+    if session is None:
+        return now - mtime > STALE_AFTER
+    return now - session.at > (ENDED_FOR if session.activity == RESTING else STALE_AFTER)
+
+
+def _is_temporary(name: str) -> bool:
+    return name.startswith(".") and name.endswith(".tmp")  # how the reporter names a file it is writing
+
+
+def _old_temporary(name: str, dir_fd: int, now: float) -> bool:
+    try:
+        info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and now - info.st_mtime > TEMP_FOR
+
+
+def _delete(dir_fd: int, names: list[str], now: float) -> None:
+    """Delete files judged stale, holding the reporter's lock and judging each again: a hook may have written a new
+    event since it was read."""
+    with contextlib.suppress(OSError):
+        fcntl.flock(dir_fd, fcntl.LOCK_EX)
+    for name in names:
+        if _is_temporary(name):
+            still = _old_temporary(name, dir_fd, now)
+        else:
+            try:
+                info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            except OSError:
+                continue
+            session = _parse_session(name.removesuffix(".json"), _read(name, dir_fd))
+            still = stat.S_ISREG(info.st_mode) and _expired(session, info.st_mtime, now)
+        if still:
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=dir_fd)
 
 
 def _load_usage(path: Path) -> dict[str, object] | None:

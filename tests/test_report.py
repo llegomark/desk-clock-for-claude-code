@@ -32,6 +32,7 @@ from deskclock.model import (
     QUESTION,
     READING,
     READY,
+    RESTING,
     REVIEWING,
     RUNNING,
     SEARCHING,
@@ -401,6 +402,9 @@ def test_hook_writes_the_session_file(runtime: Path) -> None:
         "at": NOW,
         "prev": None,
         "seen": None,
+        "alert_by": None,
+        "alert_call": None,
+        "usage_key": None,
     }
     assert mode_of(runtime) == 0o700
     assert mode_of(runtime / "sessions") == 0o700
@@ -468,12 +472,12 @@ def test_interrupted_tool_is_your_turn(runtime: Path) -> None:
     assert (session(runtime)["activity"], session(runtime)["prev"]) == (YOUR_TURN, None)
 
 
-def test_session_end_deletes_the_session_file(runtime: Path) -> None:
+def test_session_end_rests_the_session(runtime: Path) -> None:
     hook(event("UserPromptSubmit"))
     hook(event("UserPromptSubmit", session_id="other"))
     hook(event("SessionEnd", reason="exit"), now=NOW + 1)
-    assert not session_path(runtime).exists()
-    assert session_path(runtime, "other").exists()
+    assert (session(runtime)["activity"], session(runtime)["at"]) == (RESTING, NOW + 1)
+    assert session(runtime, "other")["activity"] == THINKING
 
 
 def test_session_end_without_a_file_is_fine(runtime: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -653,12 +657,25 @@ def test_statusline_marks_the_session_seen(runtime: Path) -> None:
         "at": NOW,
         "prev": None,
         "seen": NOW + 1,
+        "alert_by": None,
+        "alert_call": None,
+        "usage_key": None,
     }
 
 
 def test_statusline_creates_a_ready_session(runtime: Path) -> None:
     statusline(status())
-    assert session(runtime) == {"v": 1, "activity": READY, "project": "my-app", "at": NOW, "prev": None, "seen": NOW}
+    assert session(runtime) == {
+        "v": 1,
+        "activity": READY,
+        "project": "my-app",
+        "at": NOW,
+        "prev": None,
+        "seen": NOW,
+        "alert_by": None,
+        "alert_call": None,
+        "usage_key": None,
+    }
     assert mode_of(session_path(runtime)) == 0o600
 
 
@@ -667,23 +684,6 @@ def test_statusline_without_cwd_uses_the_workspace(runtime: Path) -> None:
     del payload["cwd"]
     statusline(payload)
     assert session(runtime)["project"] == "my-app"
-
-
-@pytest.mark.parametrize(
-    "alert",
-    [
-        event("PermissionRequest", tool_name="Bash"),
-        event("Notification", notification_type="elicitation_dialog"),
-    ],
-)
-def test_statusline_settles_an_answered_alert(runtime: Path, alert: dict[str, object]) -> None:
-    hook(alert)
-    raised = session(runtime)["activity"]
-    statusline(status(), now=NOW + 2.9)
-    assert session(runtime)["activity"] == raised
-    statusline(status(), now=NOW + 3)
-    assert session(runtime)["activity"] == YOUR_TURN
-    assert session(runtime)["at"] == NOW
 
 
 def test_statusline_leaves_other_activities_alone(runtime: Path) -> None:
@@ -953,3 +953,195 @@ def test_a_subagent_in_its_own_folder_keeps_the_windows_project(runtime: Path) -
     send({"cwd": worktree, "agent_id": "1234abcd", "hook_event_name": "PreToolUse", "tool_name": "Read"}, 101.0)
     (saved,) = [json.loads(f.read_text()) for f in (runtime / "sessions").glob("*.json")]
     assert saved["project"] == "site" and saved["activity"] == "READING"
+
+
+# --- alerts stay up until answered -----------------------------------------------------------------------------
+
+BASH_X = {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}}
+
+
+def activity_after(runtime: Path, *steps: tuple[dict[str, object], float]) -> str:
+    for payload, now in steps:
+        hook(payload, now=now)
+    value = session(runtime)["activity"]
+    assert isinstance(value, str)
+    return value
+
+
+def test_a_helper_agents_work_leaves_the_alert_up(runtime: Path) -> None:
+    helper = event("PreToolUse", tool_name="Read", tool_input={"file_path": "x"}, agent_id="a1")
+    assert activity_after(runtime, (event("PermissionRequest", **BASH_X), NOW), (helper, NOW + 1)) == NEEDS_YOU
+
+
+def test_the_asking_tools_own_event_landing_late_leaves_the_alert_up(runtime: Path) -> None:
+    late = event("PreToolUse", **BASH_X)
+    assert activity_after(runtime, (event("PermissionRequest", **BASH_X), NOW), (late, NOW + 0.01)) == NEEDS_YOU
+
+
+def test_a_parallel_tool_finishing_leaves_the_alert_up(runtime: Path) -> None:
+    other = event("PostToolUse", tool_name="Read", tool_input={"file_path": "x"})
+    assert activity_after(runtime, (event("PermissionRequest", **BASH_X), NOW), (other, NOW + 1)) == NEEDS_YOU
+
+
+def test_the_approved_tool_finishing_answers_the_alert(runtime: Path) -> None:
+    done = event("PostToolUse", **BASH_X)
+    assert activity_after(runtime, (event("PermissionRequest", **BASH_X), NOW), (done, NOW + 9)) == RUNNING
+
+
+def test_moving_on_to_another_tool_answers_the_alert(runtime: Path) -> None:
+    moved_on = event("PreToolUse", tool_name="Read", tool_input={"file_path": "x"})
+    assert activity_after(runtime, (event("PermissionRequest", **BASH_X), NOW), (moved_on, NOW + 9)) == READING
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (event("UserPromptSubmit", prompt="no, do it differently"), THINKING),
+        (event("Stop"), YOUR_TURN),
+        (event("StopFailure", error="server_error"), ERROR),
+        (event("SessionStart", source="resume"), READY),
+        (event("Notification", notification_type="idle_prompt"), YOUR_TURN),
+    ],
+)
+def test_the_turn_ending_answers_the_alert(runtime: Path, answer: dict[str, object], expected: str) -> None:
+    assert activity_after(runtime, (event("PermissionRequest", **BASH_X), NOW), (answer, NOW + 9)) == expected
+
+
+def test_a_helpers_alert_waits_for_that_helper(runtime: Path) -> None:
+    hook(event("PermissionRequest", agent_id="a1", **BASH_X))
+    main_work = event("PreToolUse", tool_name="Grep", tool_input={"pattern": "x"})
+    other_helper = event("PostToolUse", agent_id="a2", **BASH_X)
+    assert activity_after(runtime, (main_work, NOW + 1), (other_helper, NOW + 2)) == NEEDS_YOU
+    assert activity_after(runtime, (event("PostToolUse", agent_id="a1", **BASH_X), NOW + 3)) == RUNNING
+
+
+def test_a_helper_finishing_answers_its_alert(runtime: Path) -> None:
+    hook(event("PermissionRequest", agent_id="a1", **BASH_X))
+    assert activity_after(runtime, (event("SubagentStop", agent_id="a1", agent_type="x"), NOW + 5)) == THINKING
+
+
+def test_a_reminder_keeps_the_alert_as_it_was_raised(runtime: Path) -> None:
+    hook(event("PermissionRequest", **BASH_X))
+    hook(event("Notification", notification_type="permission_prompt", message="Claude needs you"), now=NOW + 6)
+    assert session(runtime)["at"] == NOW
+    assert activity_after(runtime, (event("PostToolUse", **BASH_X), NOW + 9)) == RUNNING
+
+
+def test_the_status_line_leaves_an_alert_up(runtime: Path) -> None:
+    """It also runs on timers (a prompt cache expiring, say), so a run is no sign the owner has answered."""
+    hook(event("PermissionRequest", **BASH_X))
+    statusline(status(), now=NOW + 300)
+    assert session(runtime)["activity"] == NEEDS_YOU
+
+
+def test_a_newer_alert_replaces_an_older_one(runtime: Path) -> None:
+    hook(event("PreToolUse", tool_name="AskUserQuestion", tool_input={"questions": []}))
+    assert activity_after(runtime, (event("PermissionRequest", **BASH_X), NOW + 1)) == NEEDS_YOU
+
+
+@pytest.mark.parametrize("failure", [ERROR, LIMIT])
+def test_the_idle_reminder_leaves_an_error_or_limit_up(runtime: Path, failure: str) -> None:
+    error, message = ("rate_limit", "API Error: Rate limit reached") if failure == LIMIT else ("server_error", "500")
+    stop = event("StopFailure", error=error, last_assistant_message=message)
+    idle = event("Notification", notification_type="idle_prompt")
+    assert activity_after(runtime, (stop, NOW), (idle, NOW + 60)) == failure
+
+
+# --- events that lose the race to the lock ---------------------------------------------------------------------
+
+
+def test_an_event_that_lost_the_race_to_a_newer_one_changes_nothing(runtime: Path) -> None:
+    newer = event("PreToolUse", tool_name="Read", tool_input={"file_path": "x"})
+    older = event("PostToolUse", tool_name="Edit", tool_input={"file_path": "x"})
+    assert activity_after(runtime, (newer, NOW), (older, NOW - 0.05)) == READING
+    assert session(runtime)["at"] == NOW
+
+
+def test_after_the_clock_is_set_back_events_count_again(runtime: Path) -> None:
+    hook(event("PreToolUse", tool_name="Read", tool_input={"file_path": "x"}))
+    assert activity_after(runtime, (event("Stop"), NOW - 3600)) == YOUR_TURN
+
+
+def test_an_alert_that_lost_the_race_still_goes_up(runtime: Path) -> None:
+    hook(event("PreToolUse", **BASH_X), now=NOW)
+    assert activity_after(runtime, (event("PermissionRequest", **BASH_X), NOW - 0.01)) == NEEDS_YOU
+
+
+# --- the project, compaction and the end of a session ----------------------------------------------------------
+
+
+def test_a_cd_inside_the_session_keeps_the_project(runtime: Path) -> None:
+    hook(event("UserPromptSubmit"))
+    moved = event("PreToolUse", tool_name="Bash", tool_input={"command": "ls"}, cwd="/home/someone/code/my-app/tests")
+    hook(moved, now=NOW + 1)
+    assert session(runtime)["project"] == "my-app"
+
+
+def test_the_status_line_names_the_folder_claude_was_started_in(runtime: Path) -> None:
+    hook(event("UserPromptSubmit", cwd="/home/someone/code/my-app/tests"))
+    moved = {"current_dir": "/home/someone/code/my-app/tests", "project_dir": "/home/someone/code/my-app"}
+    statusline(status(cwd="/home/someone/code/my-app/tests", workspace=moved), now=NOW + 1)
+    assert session(runtime)["project"] == "my-app"
+
+
+@pytest.mark.parametrize(("trigger", "after"), [("auto", THINKING), ("manual", READY)])
+def test_after_compacting(runtime: Path, trigger: str, after: str) -> None:
+    hook(event("PreToolUse", tool_name="Read", tool_input={"file_path": "x"}))
+    assert activity_after(runtime, (event("PreCompact", trigger=trigger, custom_instructions=""), NOW + 1)) == TIDYING
+    assert activity_after(runtime, (event("SessionStart", source="compact"), NOW + 2)) == after
+
+
+def test_a_status_line_after_the_session_ended_brings_back_no_session(runtime: Path) -> None:
+    hook(event("UserPromptSubmit"))
+    hook(event("SessionEnd", reason="exit"), now=NOW + 1)
+    statusline(status(), now=NOW + 1.5)
+    assert session(runtime)["activity"] == RESTING
+
+
+# --- usage from several sessions -------------------------------------------------------------------------------
+
+R1, R2 = NOW + 3600, NOW + 9000
+
+
+def saved_usage(runtime: Path) -> dict[str, object]:
+    data = json.loads((runtime / "usage.json").read_text())
+    assert isinstance(data, dict)
+    return data
+
+
+def test_an_idle_sessions_old_numbers_never_replace_newer_ones(runtime: Path) -> None:
+    statusline(status(limits((12.0, R1)), session_id="idle"), now=NOW)
+    statusline(status(limits((62.0, R2)), session_id="busy"), now=NOW + 10)
+    statusline(status(limits((12.0, R1)), session_id="idle"), now=NOW + 20)  # a timer re-ran its status line
+    assert saved_usage(runtime)["five_hour"] == {"used": 62.0, "resets_at": R2}
+    assert saved_usage(runtime)["at"] == NOW + 10
+
+
+def test_a_session_whose_numbers_change_is_believed(runtime: Path) -> None:
+    """As after signing in to another account: its window may even reset sooner."""
+    statusline(status(limits((90.0, R2))), now=NOW)
+    statusline(status(limits((5.0, R1))), now=NOW + 10)
+    assert saved_usage(runtime)["five_hour"] == {"used": 5.0, "resets_at": R1}
+
+
+def test_a_new_api_reply_with_the_same_numbers_counts_as_fresh(runtime: Path) -> None:
+    statusline(status(limits((40.0, R1)), cost={"total_api_duration_ms": 1000}), now=NOW)
+    statusline(status(limits((40.0, R1)), cost={"total_api_duration_ms": 2500}), now=NOW + 99)
+    assert saved_usage(runtime)["at"] == NOW + 99
+
+
+def test_a_window_missing_from_a_report_is_kept(runtime: Path) -> None:
+    statusline(status(limits((40.0, R1), (15.0, R2))), now=NOW)
+    statusline(status(limits((41.0, R1))), now=NOW + 10)
+    assert saved_usage(runtime)["seven_day"] == {"used": 15.0, "resets_at": R2}
+    assert saved_usage(runtime)["five_hour"] == {"used": 41.0, "resets_at": R1}
+
+
+def test_in_the_same_window_the_higher_number_is_kept(runtime: Path) -> None:
+    statusline(status(limits((41.0, R1)), session_id="one"), now=NOW)
+    statusline(status(limits((40.0, R1)), session_id="two"), now=NOW + 1)  # replied a moment before "one"
+    assert saved_usage(runtime)["five_hour"] == {"used": 41.0, "resets_at": R1}
+
+
+def test_a_session_file_claiming_schema_true_is_not_ours() -> None:
+    assert report.Session.from_json({"v": True, "activity": READING, "project": "x", "at": 1.0}) is None

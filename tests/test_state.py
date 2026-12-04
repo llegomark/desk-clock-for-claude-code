@@ -745,3 +745,45 @@ def test_moving_between_the_team_and_one_session_waits_like_working_changes() ->
 def test_load_never_accepts_the_team_screen_from_a_file(runtime: Path, field: str) -> None:
     session_file(runtime, "a1", **{field: AT_WORK})
     assert load(runtime, NOW)[0] == []  # the file is skipped, as for any unknown activity
+
+
+# Tidying: ended sessions, leftovers, and the clock being set back.
+
+
+@pytest.mark.parametrize(("age", "kept"), [(4 * MIN, True), (6 * MIN, False)])
+def test_an_ended_session_is_tidied_away_after_a_few_minutes(runtime: Path, age: float, kept: bool) -> None:
+    path = session_file(runtime, "ended", activity=RESTING, at=NOW - age)
+    assert keys(load(runtime, NOW)[0]) == (["ended"] if kept else [])
+    assert path.exists() is kept
+
+
+@pytest.mark.parametrize(("age", "kept"), [(50 * MIN, True), (2 * HOUR, False)])
+def test_a_killed_hooks_temporary_file_is_swept_up(runtime: Path, age: float, kept: bool) -> None:
+    leftover = write(runtime / "sessions" / ".abc.json.123-deadbeef.tmp", session_json(), mtime_age=age)
+    load(runtime, NOW)
+    assert leftover.exists() is kept
+
+
+def test_a_session_from_far_in_the_future_rests() -> None:
+    """Its clock was ahead, or this one has been set back: either way it can't be trusted to be at work."""
+    assert decide_now(session(activity=EDITING, age=-2 * HOUR)).activity == RESTING
+
+
+def test_a_file_written_again_after_it_was_judged_stale_is_kept(runtime: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import deskclock.state as state_module
+
+    path = session_file(runtime, "busy", at=NOW - 2 * DAY)
+    real_read = state_module._read
+    rewritten = False
+
+    def read_then_rewrite(name: str | Path, dir_fd: int | None = None) -> bytes | None:
+        nonlocal rewritten
+        data = real_read(name, dir_fd)
+        if not rewritten:  # the reporter writes a new event just after the service has read the old one
+            rewritten = True
+            session_file(runtime, "busy", at=NOW)
+        return data
+
+    monkeypatch.setattr(state_module, "_read", read_then_rewrite)
+    load(runtime, NOW)
+    assert path.exists()
