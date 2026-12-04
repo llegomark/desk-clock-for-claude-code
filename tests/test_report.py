@@ -373,8 +373,10 @@ def test_hook_writes_the_event_activity(
     ("cwd", "expected"),
     [
         ("/home/u/code/my-blog-kit", "my-blog-kit"),
+        ("/home/u/code/astro-site-reviewer-app", "astro-site-reviewer"),  # cut at 20, no trailing "-"
+        ("/home/u/code/.dotfiles", ".dotfiles"),  # short names keep their dots
         ("/home/u/code/my app!", "my-app-"),
-        ("/home/u/code/a-very-long-project-name-indeed", "a-very-long-project-"),
+        ("/home/u/code/a-very-long-project-name-indeed", "a-very-long-project"),
         ("/home/u/code/app/", "app"),
         ("/home/u/café", "caf-"),
         ("/x/dot.name_ok-1", "dot.name_ok-1"),

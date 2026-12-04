@@ -23,7 +23,9 @@ It never reads `~/.claude/.credentials.json`, a keychain or an OAuth token, and 
 - **The systemd unit:**
   - `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp`
   - restricted address families
-  - `IPAddressDeny=any` with only local-network ranges allowed
+  - `IPAddressDeny=any` with only local-network ranges allowed. systemd enforces this only for system services;
+    in a user service it is ignored (systemd logs "not running as root"), so the client's own private-IP check is
+    the guard that holds.
 
 ## The clock itself
 

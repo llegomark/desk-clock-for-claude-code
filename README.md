@@ -47,7 +47,9 @@ Claude Code ──hooks (async)──┐
 - Hooks run **in the background** (`"async": true`), never answer with a decision, and always exit 0. They cannot
   slow Claude down or change what it does.
 - The service talks to one address: the clock's, which must be a private (local network) IP. It ignores proxy
-  settings and refuses redirects. Its systemd unit blocks everything but local-network addresses.
+  settings and refuses redirects. Its systemd unit is sandboxed (read-only system and home, no new privileges). The
+  unit also asks for an IP firewall limited to local-network ranges, but systemd applies that only to system
+  services, so for this user service the program's own address check is what holds.
 - One dependency: Pillow, pinned in `uv.lock`.
 
 **Blind spot:** usage on claude.ai or the Claude apps while Claude Code is idle shows up only after Claude Code's next

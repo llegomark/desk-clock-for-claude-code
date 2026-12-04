@@ -420,7 +420,8 @@ def project_name(cwd: str) -> str:
 
 
 def _safe_name(name: str) -> str:
-    return _UNSAFE_NAME_CHARS.sub("-", name)[:20]
+    cut = _UNSAFE_NAME_CHARS.sub("-", name)[:20]
+    return cut.rstrip("-._") if len(name) > 20 else cut  # a name cut short doesn't end on a separator
 
 
 # --- reading the payload ---------------------------------------------------------------------------------------
