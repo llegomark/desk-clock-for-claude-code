@@ -1,0 +1,30 @@
+[Unit]
+Description=Desk clock for Claude Code (unofficial): Claude's activity and usage on a SmallTV-Ultra
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=@DESKCLOCK@ run
+Restart=on-failure
+RestartSec=5
+# The reporter and the service meet in $XDG_RUNTIME_DIR/deskclock; the clock's original settings live in
+# ~/.local/state/deskclock. Everything else is read-only, and only local-network addresses can be reached.
+RuntimeDirectory=deskclock
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+StateDirectory=deskclock
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+IPAddressDeny=any
+IPAddressAllow=localhost 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10
+
+[Install]
+WantedBy=default.target

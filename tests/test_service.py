@@ -1,0 +1,148 @@
+"""How the service gets pictures onto the clock: switch when it can, send when it must, within the budget."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from deskclock import model
+from deskclock.clock import ClockError
+from deskclock.config import Config
+from deskclock.service import REFRESH_AFTER, Pictures, Service, close_enough
+
+
+class FakeAlbum:
+    def __init__(self) -> None:
+        self.files: dict[str, bytes] = {}
+        self.uploads: list[str] = []
+        self.shows: list[str] = []
+        self.fail = False
+
+    def name_for(self, data: bytes) -> str:
+        return f"dc-{abs(hash(data)) % 10**12:012d}.gif"
+
+    def on_clock(self, data: bytes) -> str | None:
+        name = self.name_for(data)
+        return name if name in self.files else None
+
+    def ensure(self, data: bytes) -> str:
+        if self.fail:
+            raise ClockError("clock away")
+        name = self.name_for(data)
+        if name not in self.files:
+            self.files[name] = data
+            self.uploads.append(name)
+        return name
+
+    def show(self, name: str) -> None:
+        if self.fail:
+            raise ClockError("clock away")
+        self.shows.append(name)
+
+    def uploads_in_last_hour(self) -> int:
+        return len(self.uploads)
+
+
+class FakeClock:
+    def take_over(self) -> dict[str, int]:
+        return {"theme": 1, "i_i": 5, "autoplay": 1}
+
+    def restore(self, saved: dict[str, int]) -> None:
+        self.restored = saved
+
+
+def screen(activity: str = model.READING, five: int = 43, week: int = 15) -> model.Screen:
+    return model.Screen(activity, "p", 0, model.Row(five, "2H"), model.Row(week, "5D"))
+
+
+def make(tmp_path: Path, per_hour: int = 60, cap: int = 120) -> tuple[Service, FakeAlbum]:
+    album = FakeAlbum()
+    service = Service(
+        Config("http://192.168.1.2", uploads_per_hour=per_hour, max_uploads_per_hour=cap),
+        album,  # type: ignore[arg-type]
+        FakeClock(),  # type: ignore[arg-type]
+        runtime=tmp_path,
+        pictures=Pictures(lambda s: repr(s).encode()),
+        original_path=tmp_path / "original.json",
+    )
+    service.take_over()
+    return service, album
+
+
+def test_close_enough() -> None:
+    assert close_enough(screen(five=43), screen(five=45))
+    assert not close_enough(screen(five=43), screen(five=46))
+    assert not close_enough(screen(model.READING), screen(model.EDITING))
+
+
+def test_a_new_picture_is_sent_then_switching_back_needs_no_upload(tmp_path: Path) -> None:
+    service, album = make(tmp_path)
+    service.apply(screen(model.READING), 0)
+    service.apply(screen(model.EDITING), 1)
+    service.apply(screen(model.READING), 2)
+    assert len(album.uploads) == 2 and len(album.shows) == 3
+
+
+def test_a_small_change_in_numbers_waits_then_refreshes(tmp_path: Path) -> None:
+    service, album = make(tmp_path)
+    service.apply(screen(five=43), 0)
+    service.apply(screen(five=44), 1)
+    assert len(album.uploads) == 1  # still showing 43, close enough
+    service.apply(screen(five=44), REFRESH_AFTER + 0.1)
+    assert len(album.uploads) == 2 and service.shown == screen(five=44)
+
+
+def test_switching_activity_uses_an_older_picture_at_once(tmp_path: Path) -> None:
+    service, album = make(tmp_path)
+    service.apply(screen(model.READING, five=43), 0)
+    service.apply(screen(model.EDITING, five=43), 1)
+    service.apply(screen(model.READING, five=44), 2)  # READING@43 is on the clock: shown at once, no upload
+    assert len(album.uploads) == 2
+    assert service.shown == screen(model.READING, five=43)
+
+
+def test_past_the_cap_only_alerts_are_sent(tmp_path: Path) -> None:
+    service, album = make(tmp_path, per_hour=1, cap=2)
+    service.apply(screen(model.READING), 0)  # the one upload the target allows
+    service.apply(screen(model.EDITING), 1)  # past the target: a working picture is not sent
+    service.apply(screen(model.TESTING), 2)
+    assert len(album.uploads) == 1 and service.shown == screen(model.READING)
+    service.apply(screen(model.NEEDS_YOU), 3)  # an alert always is
+    assert len(album.uploads) == 2 and service.shown == screen(model.NEEDS_YOU)
+
+
+def test_alerts_are_prepared_ahead_one_per_step(tmp_path: Path) -> None:
+    service, album = make(tmp_path)
+    shown = screen(model.READING)
+    service.apply(shown, 0)
+    for _ in range(4):
+        service.prewarm(shown)
+    for activity in (model.NEEDS_YOU, model.QUESTION, model.YOUR_TURN):
+        assert album.on_clock(service.pictures.get(model.Screen(activity, "p", 0, shown.five_hour, shown.seven_day)))
+    before = len(album.uploads)
+    service.prewarm(shown)
+    assert len(album.uploads) == before
+
+
+def test_clock_errors_back_off(tmp_path: Path) -> None:
+    service, album = make(tmp_path)
+    album.fail = True
+    times = iter([100.0, 100.5, 103.0])
+    service.now = lambda: next(times)
+    service.desired = lambda now: screen()  # type: ignore[method-assign]
+    service.step()
+    assert service.retry_at == 102.0
+    service.step()  # within the back-off: nothing tried
+    album.fail = False
+    service.step()
+    assert service.shown == screen()
+
+
+def test_take_over_saves_the_original_only_once(tmp_path: Path) -> None:
+    service, _ = make(tmp_path)
+    first = (tmp_path / "original.json").read_text()
+    service.taken_over = False
+    service.clock.take_over = lambda: {"theme": 3, "i_i": 5, "autoplay": 0}  # type: ignore[method-assign]
+    service.take_over()
+    assert (tmp_path / "original.json").read_text() == first
+    service.restore()
+    assert service.clock.restored == {"theme": 1, "i_i": 5, "autoplay": 1}  # type: ignore[attr-defined]

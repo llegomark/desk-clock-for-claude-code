@@ -1,0 +1,138 @@
+"""Shared vocabulary: the activities, the files the reporter writes, and the Screen the clock shows.
+
+The reporter (``report.py``) must stay standard-library only and must not import this module's users; it imports only
+this module, which itself imports only the standard library.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+SCHEMA = 1
+
+# Working activities: what Claude is doing right now.
+THINKING = "THINKING"
+READING = "READING"
+SEARCHING = "SEARCHING"
+WRITING = "WRITING"
+EDITING = "EDITING"
+RUNNING = "RUNNING"
+TESTING = "TESTING"
+CHECKING = "CHECKING"
+BUILDING = "BUILDING"
+INSTALLING = "INSTALLING"
+REVIEWING = "REVIEWING"
+COMMITTING = "COMMITTING"
+PUSHING = "PUSHING"
+BROWSING = "BROWSING"
+DELEGATING = "DELEGATING"
+PLANNING = "PLANNING"
+WORKING = "WORKING"
+TIDYING = "TIDYING"
+OOPS = "OOPS"
+
+# Moments that want the owner, most urgent first.
+NEEDS_YOU = "NEEDS YOU"
+QUESTION = "QUESTION"
+YOUR_TURN = "YOUR TURN"
+ERROR = "ERROR"
+LIMIT = "LIMIT"
+
+# Quiet states.
+READY = "READY"
+RESTING = "RESTING"
+
+WORKING_ACTIVITIES = (
+    THINKING,
+    READING,
+    SEARCHING,
+    WRITING,
+    EDITING,
+    RUNNING,
+    TESTING,
+    CHECKING,
+    BUILDING,
+    INSTALLING,
+    REVIEWING,
+    COMMITTING,
+    PUSHING,
+    BROWSING,
+    DELEGATING,
+    PLANNING,
+    WORKING,
+    TIDYING,
+    OOPS,
+)
+ALERTS = (NEEDS_YOU, QUESTION)
+ALL_ACTIVITIES = (*WORKING_ACTIVITIES, NEEDS_YOU, QUESTION, YOUR_TURN, ERROR, LIMIT, READY, RESTING)
+
+
+def runtime_dir() -> Path:
+    """Where the reporter and the service meet: $DESKCLOCK_RUNTIME_DIR, else $XDG_RUNTIME_DIR/deskclock, else
+    ~/.cache/deskclock/run. The directory is owner-only (0700)."""
+    explicit = os.environ.get("DESKCLOCK_RUNTIME_DIR")
+    if explicit:
+        return Path(explicit)
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg:
+        return Path(xdg) / "deskclock"
+    return Path.home() / ".cache" / "deskclock" / "run"
+
+
+def sessions_dir() -> Path:
+    return runtime_dir() / "sessions"
+
+
+def usage_path() -> Path:
+    return runtime_dir() / "usage.json"
+
+
+# File formats (JSON, written atomically by the reporter, mode 0600):
+#
+# sessions/<sha256(session_id)[:16]>.json
+#   {"v": 1,
+#    "activity": one of ALL_ACTIVITIES,
+#    "project": "<cwd basename, [A-Za-z0-9._-], at most 20 chars>",
+#    "at": <unix seconds float: time of the event that set this activity>,
+#    "prev": <activity before OOPS, or null>,
+#    "seen": <unix seconds float of the last status-line run for this session, or null>}
+#
+# usage.json
+#   {"v": 1, "at": <unix seconds float>,
+#    "five_hour": {"used": <float 0-100>, "resets_at": <int unix seconds>}   (key absent when unknown)
+#    "seven_day": {"used": <float 0-100>, "resets_at": <int unix seconds>}}  (key absent when unknown)
+
+
+@dataclass(frozen=True)
+class Row:
+    """One usage limit as drawn: whole-number % used, the coarse countdown ("59M", "4H", "5D"), and how it looks."""
+
+    used: int | None  # None: never seen ("--")
+    left: str  # "" when unknown
+    dim: bool = False  # the data is old, or the reset time has passed
+
+
+@dataclass(frozen=True)
+class Screen:
+    """Everything one picture on the clock depends on. Two equal Screens render to the same bytes."""
+
+    activity: str
+    project: str = ""
+    waiting: int = 0  # other interactive sessions waiting with YOUR TURN
+    five_hour: Row = Row(None, "")
+    seven_day: Row = Row(None, "")
+
+
+def coarse_left(seconds: float) -> str:
+    """Time until a reset in one coarse step: minutes under an hour, hours under two days, else days."""
+    if seconds <= 0:
+        return "0M"
+    minutes = int(seconds // 60)
+    if minutes < 60:
+        return f"{max(1, minutes)}M"
+    hours = int(seconds // 3600)
+    if hours < 48:
+        return f"{hours}H"
+    return f"{int(seconds // 86400)}D"
