@@ -941,3 +941,15 @@ def test_reporter_loads_no_network_or_process_modules() -> None:
     )
     result = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True, timeout=30)
     assert result.stdout.strip() == "[]"
+
+
+def test_a_subagent_in_its_own_folder_keeps_the_windows_project(runtime: Path) -> None:
+    def send(payload: dict[str, object], now: float) -> None:
+        payload = {"session_id": "s-helper", "transcript_path": "/dev/null", **payload}
+        assert report.main(["hook"], stdin=io.BytesIO(json.dumps(payload).encode()), now=now) == 0
+
+    send({"cwd": "/home/u/code/site", "hook_event_name": "UserPromptSubmit", "prompt": "x"}, 100.0)
+    worktree = "/home/u/code/site/.claude/worktrees/agent-1234abcd"
+    send({"cwd": worktree, "agent_id": "1234abcd", "hook_event_name": "PreToolUse", "tool_name": "Read"}, 101.0)
+    (saved,) = [json.loads(f.read_text()) for f in (runtime / "sessions").glob("*.json")]
+    assert saved["project"] == "site" and saved["activity"] == "READING"

@@ -759,7 +759,12 @@ def run_hook(payload: Mapping[str, object], now: float) -> None:
     if activity is None:
         return
     project = project_name(_text(payload, "cwd"))
-    _change_session(session_id, lambda old: after_event(old, activity, project, now))
+    helper = bool(_text(payload, "agent_id"))  # a subagent may work in a folder of its own (a worktree, say)
+
+    def change(old: Session | None) -> Session:
+        return after_event(old, activity, old.project if helper and old is not None else project, now)
+
+    _change_session(session_id, change)
 
 
 def run_statusline(payload: Mapping[str, object], now: float) -> str:
