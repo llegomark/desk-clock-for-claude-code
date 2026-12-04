@@ -93,9 +93,8 @@ def _header(draw: ImageDraw.ImageDraw, screen: model.Screen, f: int) -> None:
     else:
         draw_text(draw, 8, 8, word, scale, WHITE if word != model.RESTING else MUTED, outline=INK)
     if screen.project:
-        draw_text(
-            draw, 8, 9 + 7 * scale + 10, screen.project[:19], 2 if len(screen.project) <= 19 else 1, MUTED, outline=INK
-        )
+        project = screen.project if len(screen.project) <= 19 else screen.project[:19].rstrip("-._")  # 20 don't fit
+        draw_text(draw, 8, 9 + 7 * scale + 10, project, 2, MUTED, outline=INK)
     if screen.waiting:
         badge = f"+{screen.waiting}"
         w = text_width(badge, 2)

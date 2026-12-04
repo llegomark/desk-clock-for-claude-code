@@ -117,7 +117,7 @@ def usage_path() -> Path:
 
 @dataclass(frozen=True)
 class Row:
-    """One usage limit as drawn: whole-number % used, the coarse countdown ("59M", "4H", "5D"), and how it looks."""
+    """One usage limit as drawn: whole-number % used, the coarse countdown ("50M", "4H", "5D"), and how it looks."""
 
     used: int | None  # None: never seen ("--")
     left: str  # "" when unknown
@@ -137,12 +137,13 @@ class Screen:
 
 
 def coarse_left(seconds: float) -> str:
-    """Time until a reset in one coarse step: minutes under an hour, hours under two days, else days."""
+    """Time until a reset, rounded down to a coarse step: days, hours under two days, and under an hour 50M, 40M, ...
+    10M, 5M, 1M. Each step is a new picture to send, so there are only a few of them in the last hour."""
     if seconds <= 0:
         return "0M"
     minutes = int(seconds // 60)
     if minutes < 60:
-        return f"{max(1, minutes)}M"
+        return f"{minutes // 10 * 10}M" if minutes >= 10 else ("5M" if minutes >= 5 else "1M")
     hours = int(seconds // 3600)
     if hours < 48:
         return f"{hours}H"

@@ -134,3 +134,12 @@ def test_the_team_word_stays_clear_of_the_badge(team: int, waiting: int) -> None
     assert badge is not None and badge[3] <= 40
     short = render.frame(model.Screen(model.AT_WORK, "", 0, team=3), 0)  # "3 AT WORK" ends well left of it
     assert ImageChops.difference(without.crop(badge), short.crop(badge)).getbbox() is None
+
+
+@pytest.mark.parametrize(
+    ("project", "drawn"),
+    [("desk-clock-for-claud", "desk-clock-for-clau"), ("abcdefghij-klmnopq.r", "abcdefghij-klmnopq")],
+)
+def test_a_20_character_project_is_cut_to_19_at_full_size_not_drawn_tiny(project: str, drawn: str) -> None:
+    long, cut = (render.frame(model.Screen(model.READING, name, 0, *ROWS), 0) for name in (project, drawn))
+    assert ImageChops.difference(long, cut).getbbox() is None

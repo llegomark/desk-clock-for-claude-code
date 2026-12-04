@@ -20,6 +20,8 @@ class FakeAlbum:
         self.uploads: list[str] = []
         self.shows: list[str] = []
         self.fail = False
+        self.fail_show = False  # the clock switched, but its answer was lost
+        self.kept: list[str] = []
         self.listed = True  # False: like a fresh Album, it hasn't asked the clock what it holds yet
 
     def name_for(self, data: bytes) -> str:
@@ -30,7 +32,10 @@ class FakeAlbum:
         return name if self.listed and name in self.files else None
 
     def keep(self, data: bytes) -> str | None:
-        return self.on_clock(data)
+        name = self.on_clock(data)
+        if name:
+            self.kept.append(name)
+        return name
 
     def ensure(self, data: bytes) -> str:
         if self.fail:
@@ -46,6 +51,8 @@ class FakeAlbum:
         if self.fail:
             raise ClockError("clock away")
         self.shows.append(name)
+        if self.fail_show:
+            raise ClockError("timed out")
 
     def uploads_in_last_hour(self) -> int:
         return len(self.uploads)
@@ -63,8 +70,10 @@ class FakeClock:
         self.restored = saved
 
 
-def screen(activity: str = model.READING, five: int = 43, week: int = 15) -> model.Screen:
-    return model.Screen(activity, "p", 0, model.Row(five, "2H"), model.Row(week, "5D"))
+def screen(
+    activity: str = model.READING, five: int = 43, week: int = 15, project: str = "p", left: str = "2H"
+) -> model.Screen:
+    return model.Screen(activity, project, 0, model.Row(five, left), model.Row(week, "5D"))
 
 
 def make(tmp_path: Path, per_hour: int = 60, cap: int = 120) -> tuple[Service, FakeAlbum]:
@@ -202,8 +211,15 @@ def test_the_log_names_the_team_and_the_badge(tmp_path: Path, caplog: pytest.Log
     with caplog.at_level(logging.INFO, logger="deskclock"):
         service.apply(team(4, waiting=1), 0)
         service.apply(screen(model.READING), 1)
-    assert "showing 4 AT WORK +1 - 5h=43 wk=15" in caplog.text
-    assert "showing READING p 5h=43 wk=15" in caplog.text
+    assert "showing 4 AT WORK +1 5h=43 wk=15" in caplog.text
+    assert "showing READING 5h=43 wk=15" in caplog.text
+
+
+def test_the_log_never_names_the_project(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    service, _ = make(tmp_path)
+    with caplog.at_level(logging.DEBUG, logger="deskclock"):
+        service.apply(screen(project="secret-client"), 0)
+    assert "secret-client" not in caplog.text
 
 
 def test_with_project_names_hidden_alerts_are_prepared_on_the_team_screen(tmp_path: Path) -> None:
@@ -286,3 +302,169 @@ def test_take_over_saves_the_original_only_once(tmp_path: Path) -> None:
     assert (tmp_path / "original.json").read_text() == first
     service.restore()
     assert service.clock.restored == {"theme": 1, "i_i": 5, "autoplay": 1}  # type: ignore[attr-defined]
+
+
+# The countdown, and pictures with older ones.
+
+
+def test_a_picture_with_another_countdown_is_not_close_enough() -> None:
+    assert not close_enough(screen(left="2H"), screen(left="1H"))
+
+
+def test_past_the_target_a_new_countdown_still_gets_to_the_clock(tmp_path: Path) -> None:
+    service, _ = make(tmp_path, per_hour=2, cap=10)
+    service.apply(screen(model.RUNNING), 0)
+    service.apply(screen(model.READING), 1)  # the target is reached
+    service.apply(screen(model.RUNNING, left="1H"), 2)
+    assert service.shown == screen(model.RUNNING, left="1H")
+
+
+def test_the_last_hour_before_a_reset_costs_a_few_uploads_not_one_a_minute(tmp_path: Path) -> None:
+    """With the real Album against the fake clock: nothing is happening, and the 5-hour window runs out."""
+    from fakeclock import FakeClock
+
+    from deskclock.clock import Album, Clock
+
+    resets_at = 3600.0
+    with FakeClock() as fake:
+        clock = Clock(fake.url, allow_loopback=True)
+        ticker = [0.0]
+        album = Album(clock, now=lambda: ticker[0])
+        service = Service(
+            Config(fake.url),
+            album,
+            clock,
+            runtime=tmp_path,
+            pictures=Pictures(lambda s: b"GIF89a" + repr(s).encode()),
+            now=lambda: ticker[0],
+            original_path=tmp_path / "original.json",
+        )
+        service.take_over()
+        for second in range(0, 3600, 20):
+            ticker[0] = float(second)
+            left = model.coarse_left(resets_at - second)
+            service.apply(model.Screen(model.RESTING, "", 0, model.Row(43, left), model.Row(15, "5D")), ticker[0])
+            service.prewarm(service.shown or screen())
+        assert album.uploads_total <= 8
+
+
+@pytest.mark.parametrize(
+    ("seconds", "shown"),
+    [(3599, "50M"), (3000, "50M"), (2999, "40M"), (600, "10M"), (599, "5M"), (300, "5M"), (299, "1M"), (1, "1M")],
+)
+def test_under_an_hour_the_countdown_moves_in_steps(seconds: float, shown: str) -> None:
+    assert model.coarse_left(seconds) == shown
+
+
+# Leaving a screen that would mislead, over budget.
+
+
+def test_past_the_target_the_clock_moves_on_from_oops(tmp_path: Path) -> None:
+    service, _ = make(tmp_path, per_hour=2, cap=10)
+    service.apply(screen(model.READING), 0)
+    service.apply(screen(model.OOPS), 1)  # the target is reached
+    service.apply(screen(model.TESTING), 2)
+    assert service.shown == screen(model.TESTING)
+
+
+def test_past_the_cap_oops_never_stands_in(tmp_path: Path) -> None:
+    service, _ = make(tmp_path, per_hour=2, cap=2)
+    service.apply(screen(model.READING), 0)
+    service.apply(screen(model.OOPS), 1)  # the cap is reached
+    service.apply(screen(model.TESTING), 2)
+    assert service.shown == screen(model.READING)
+
+
+@pytest.mark.parametrize("cap", [10, 1])
+def test_over_budget_an_answered_alert_does_not_stay_up(tmp_path: Path, cap: int) -> None:
+    service, _ = make(tmp_path, per_hour=1, cap=cap)
+    service.apply(screen(model.NEEDS_YOU), 0)  # the target (and with cap 1, the cap) is reached
+    service.apply(screen(model.READING), 1)
+    assert service.shown == screen(model.READING)
+
+
+def test_over_budget_another_projects_picture_never_stands_in(tmp_path: Path) -> None:
+    service, _ = make(tmp_path, per_hour=2, cap=2)
+    service.apply(screen(model.READING, project="site"), 0)
+    service.apply(screen(model.EDITING, project="blog"), 1)  # the cap is reached
+    service.apply(screen(model.READING, project="blog"), 2)
+    assert service.shown == screen(model.EDITING, project="blog")
+
+
+def test_past_the_cap_an_alert_up_is_not_sent_again_for_new_numbers(tmp_path: Path) -> None:
+    service, album = make(tmp_path, per_hour=1, cap=2)
+    service.apply(screen(model.READING), 0)
+    service.apply(screen(model.NEEDS_YOU), 1)  # alerts are always sent: the cap is reached
+    service.apply(screen(model.NEEDS_YOU, five=44), 1 + REFRESH_AFTER + 1)
+    assert len(album.uploads) == 2 and service.shown == screen(model.NEEDS_YOU)
+
+
+# Failures and time going back.
+
+
+def test_a_switch_whose_answer_was_lost_is_made_again(tmp_path: Path) -> None:
+    service, album = make(tmp_path)
+    service.apply(screen(model.READING), 0)
+    album.fail_show = True
+    times = iter([10.0, 20.0])
+    service.now = lambda: next(times)
+    targets = iter([screen(model.NEEDS_YOU), screen(model.READING)])
+    service.desired = lambda now: next(targets)  # type: ignore[method-assign]
+    service.step()  # the clock shows NEEDS YOU, but the answer never came
+    album.fail_show = False
+    service.step()  # answered: back to READING
+    assert album.shows[-1] == album.name_for(service.pictures.get(screen(model.READING)))
+
+
+def test_after_the_clock_is_set_back_the_retry_does_not_wait_for_it(tmp_path: Path) -> None:
+    service, album = make(tmp_path)
+    album.fail = True
+    times = iter([1000.0, 100.0])
+    service.now = lambda: next(times)
+    service.desired = lambda now: screen()  # type: ignore[method-assign]
+    service.step()
+    album.fail = False
+    service.step()  # 15 minutes "before" the retry time
+    assert service.shown == screen()
+
+
+def test_after_the_clock_is_set_back_a_close_picture_is_still_refreshed(tmp_path: Path) -> None:
+    service, _ = make(tmp_path)
+    service.apply(screen(five=43), 1000)
+    service.apply(screen(five=44), 100)
+    assert service.shown == screen(five=44)
+
+
+# Preparing alerts.
+
+
+def test_no_alerts_are_prepared_without_a_project_when_names_are_shown(tmp_path: Path) -> None:
+    service, album = make(tmp_path)
+    resting = model.Screen(model.RESTING, "", 0, model.Row(43, "2H"), model.Row(15, "5D"))
+    service.apply(resting, 0)
+    for _ in range(4):
+        service.prewarm(resting)
+    assert len(album.uploads) == 1
+
+
+def test_a_close_alert_picture_on_the_clock_is_kept_for_later(tmp_path: Path) -> None:
+    service, album = make(tmp_path)
+    service.apply(screen(five=43), 0)
+    for _ in range(4):
+        service.prewarm(screen(five=43))
+    service.apply(screen(five=44), 1)
+    album.kept.clear()
+    service.prewarm(screen(five=44))  # the alerts at 43 stand in for those at 44
+    for activity in (model.NEEDS_YOU, model.QUESTION, model.YOUR_TURN):
+        at_43 = album.name_for(service.pictures.get(screen(activity, five=43)))
+        assert at_43 in album.kept
+
+
+def test_looking_for_a_close_picture_keeps_the_newest_first(tmp_path: Path) -> None:
+    service, _ = make(tmp_path)
+    for five in (40, 43, 50):
+        service.apply(screen(five=five), five)
+    before = service.pictures.known()
+    service.nearest_on_clock(screen(five=44))
+    service.fallback_on_clock(screen(five=44))
+    assert service.pictures.known() == before
