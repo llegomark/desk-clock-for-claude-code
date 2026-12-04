@@ -12,8 +12,9 @@ Aging, by the time since a session's last event:
 - Everything else rests after 30 min.
 
 Choosing: sessions whose status line has never run (unwatched runs) don't count. An alert wins, NEEDS YOU before
-QUESTION, newest first; otherwise the newest session that isn't resting; otherwise RESTING. ``waiting`` counts the
-other sessions that want the owner (YOUR TURN or an alert).
+QUESTION, newest first; otherwise, when TEAM_FROM (3) or more sessions are working, the team screen (AT WORK, no
+project, ``team`` = how many); otherwise the newest session that isn't resting; otherwise RESTING. ``waiting`` counts
+the other sessions that want the owner (YOUR TURN or an alert).
 """
 
 from __future__ import annotations
@@ -31,11 +32,13 @@ from pathlib import Path
 from deskclock.model import (
     ALERTS,
     ALL_ACTIVITIES,
+    AT_WORK,
     NEEDS_YOU,
     OOPS,
     QUESTION,
     RESTING,
     SCHEMA,
+    TEAM_FROM,
     THINKING,
     WORKING_ACTIVITIES,
     YOUR_TURN,
@@ -55,6 +58,7 @@ MAX_FILE_BYTES = 64 * 1024  # the reporter's files are a few hundred bytes
 _PROJECT = re.compile(r"[A-Za-z0-9._-]{0,20}")
 _WINDOWS = ("five_hour", "seven_day")
 _WANTS_OWNER = (YOUR_TURN, NEEDS_YOU, QUESTION)
+_WORKING_SCREENS = (*WORKING_ACTIVITIES, AT_WORK)  # changes among these wait for Steady's dwell
 # O_NOFOLLOW refuses symlinks; O_NONBLOCK keeps a pipe from blocking the open (fstat then rejects it).
 _READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -92,6 +96,10 @@ def decide(sessions: Iterable[Session], usage: Mapping[str, object] | None, now:
     if chosen is None:
         return Screen(RESTING, five_hour=five_hour, seven_day=seven_day)
     session, activity = counted[chosen]
+    working = sum(1 for _, other in counted if other in WORKING_ACTIVITIES)
+    if activity not in ALERTS and working >= TEAM_FROM:
+        waiting = sum(1 for _, other in counted if other in _WANTS_OWNER)
+        return Screen(AT_WORK, "", waiting, five_hour, seven_day, team=working)
     waiting = sum(1 for i, (_, other) in enumerate(counted) if i != chosen and other in _WANTS_OWNER)
     return Screen(activity, session.project, waiting, five_hour, seven_day)
 
@@ -121,7 +129,7 @@ class Steady:
         return desired
 
     def _holds(self, shown: str, desired: str, now: float) -> bool:
-        both_working = shown in WORKING_ACTIVITIES and desired in WORKING_ACTIVITIES
+        both_working = shown in _WORKING_SCREENS and desired in _WORKING_SCREENS
         return both_working and 0 <= now - self._since < self.min_dwell
 
 

@@ -11,6 +11,8 @@ import pytest
 
 from deskclock.model import (
     ALERTS,
+    AT_WORK,
+    EDITING,
     ERROR,
     LIMIT,
     NEEDS_YOU,
@@ -257,6 +259,62 @@ def test_waiting_counts_other_alerts_too() -> None:
 
 def test_the_shown_session_is_not_counted_as_waiting() -> None:
     assert decide_now(session("a", YOUR_TURN)).waiting == 0
+
+
+# Many sessions at once: the team screen.
+
+
+def test_three_working_sessions_make_the_team_screen() -> None:
+    screen = decide_now(
+        session("a", READING, age=1, project="one"),
+        session("b", EDITING, age=2, project="two"),
+        session("c", THINKING, age=3, project="three"),
+        session("d", YOUR_TURN, age=4, project="four"),
+    )
+    assert screen == Screen(AT_WORK, "", 1, NO_ROW, NO_ROW, team=3)
+
+
+def test_the_team_screen_carries_the_usage_rows() -> None:
+    usage = usage_data(five_hour=(96, 2 * HOUR + 30), seven_day=(50, 5 * DAY + 30))
+    screen = decide_now(*(session(k, READING, age=i) for i, k in enumerate("abcde")), usage=usage)
+    assert (screen.activity, screen.team, screen.five_hour, screen.seven_day) == (
+        AT_WORK,
+        5,
+        Row(96, "2H"),
+        Row(50, "5D"),
+    )
+
+
+def test_two_working_sessions_show_the_newest() -> None:
+    screen = decide_now(session("a", READING, age=1, project="one"), session("b", EDITING, age=2, project="two"))
+    assert (screen.activity, screen.project, screen.team) == (READING, "one", 0)
+
+
+@pytest.mark.parametrize("alert", ALERTS)
+def test_an_alert_beats_the_team(alert: str) -> None:
+    screen = decide_now(
+        *(session(k, READING, age=i) for i, k in enumerate("abc")),
+        session("x", alert, age=10, project="asks"),
+    )
+    assert (screen.activity, screen.project, screen.team) == (alert, "asks", 0)
+
+
+def test_unwatched_sessions_do_not_join_the_team() -> None:
+    screen = decide_now(
+        session("a", READING, age=1, project="one"),
+        session("b", EDITING, age=2),
+        session("c", WRITING, age=3, seen=None),
+    )
+    assert (screen.activity, screen.project) == (READING, "one")
+
+
+def test_resting_sessions_do_not_join_the_team() -> None:
+    screen = decide_now(
+        session("a", READING, age=1, project="one"),
+        session("b", EDITING, age=2),
+        session("c", WRITING, age=31 * MIN),
+    )
+    assert (screen.activity, screen.project) == (READING, "one")
 
 
 # Usage rows.
@@ -648,3 +706,11 @@ def test_a_clock_that_goes_back_does_not_freeze_the_screen() -> None:
     steady = Steady()
     steady.pick(Screen(READING), T)
     assert steady.pick(Screen(SEARCHING), T - HOUR).activity == SEARCHING
+
+
+def test_moving_between_the_team_and_one_session_waits_like_working_changes() -> None:
+    steady = Steady()
+    steady.pick(Screen(AT_WORK, team=3), T)
+    assert steady.pick(Screen(READING, "one"), T + 1).activity == AT_WORK
+    assert steady.pick(Screen(READING, "one"), T + 3) == Screen(READING, "one")
+    assert steady.pick(Screen(AT_WORK, team=3), T + 4).activity == READING

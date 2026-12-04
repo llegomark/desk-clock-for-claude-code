@@ -68,6 +68,11 @@ WORKING_ACTIVITIES = (
 ALERTS = (NEEDS_YOU, QUESTION)
 ALL_ACTIVITIES = (*WORKING_ACTIVITIES, NEEDS_YOU, QUESTION, YOUR_TURN, ERROR, LIMIT, READY, RESTING)
 
+# The team screen: shown instead of one session when this many sessions are working at once. It is a screen of its
+# own, not an activity: the reporter never writes it, so it is not in ALL_ACTIVITIES.
+AT_WORK = "AT WORK"
+TEAM_FROM = 3
+
 
 def runtime_dir() -> Path:
     """Where the reporter and the service meet: $DESKCLOCK_RUNTIME_DIR, else $XDG_RUNTIME_DIR/deskclock, else
@@ -123,6 +128,7 @@ class Screen:
     waiting: int = 0  # other interactive sessions waiting with YOUR TURN
     five_hour: Row = Row(None, "")
     seven_day: Row = Row(None, "")
+    team: int = 0  # on the team screen: how many sessions are working; 0 on every other screen
 
 
 def coarse_left(seconds: float) -> str:
