@@ -73,6 +73,10 @@ NEEDS YOU and QUESTION blink inside a frame, and win over whatever any other ses
 corner (**+1**) counts the other sessions that are also waiting for you: finished, asking, or stopped on an error or a
 limit.
 
+An alert stays up until it is answered: the tool runs, Claude moves on to something else, or the turn ends. A helper
+agent working meanwhile doesn't hide it. Claude Code sends no event at the moment you approve a prompt, so after you
+approve a long command, NEEDS YOU stays until that command finishes.
+
 <table>
   <tr>
     <td align="center"><img src="docs/screens/needs-you.gif" width="240" alt="NEEDS YOU: Clawd hopping with a red sign with an exclamation mark"><br><b>NEEDS YOU</b><br>A permission prompt is waiting</td>
@@ -126,8 +130,10 @@ Claude Code ──hooks (async)──┐
 - The usage numbers come from the `rate_limits` field Claude Code gives its status line (Pro and Max plans), so they
   are always for the account Claude Code is signed in to. There is nothing to configure when you switch accounts.
 - The reporter keeps **only** an activity word, the project folder's name, a hashed session id, the usage
-  percentages and times. Prompts, commands, file paths, file contents and Claude's messages are never written
-  anywhere. A test checks this.
+  percentages and times, and short keys that tie an alert to the tool call it waits for. The keys are hashes keyed
+  by the session id, which is never written. Prompts, commands, file paths, file contents and Claude's messages are
+  never written anywhere. A test checks this.
+- The service's log names the activity and the usage numbers, never the project.
 - Hooks run **in the background** (`"async": true`), never answer with a decision, and always exit 0. They cannot
   slow Claude down or change what it does.
 - The service talks to one address: the clock's, which must be a private (local network) IP. It ignores proxy
@@ -155,13 +161,16 @@ uv tool install .
 deskclock setup --clock http://<the clock's IP> --start
 ```
 
-`setup` does four things:
+`setup` does four things, and changes nothing unless the clock answers and you accept the hooks:
 
 1. Checks the clock answers.
-2. Writes `~/.config/deskclock/config.toml`.
-3. Installs the `deskclock.service` user unit.
-4. Shows you the exact change it will make to `~/.claude/settings.json` (our hooks and status line, nothing else),
-   then asks before writing it.
+2. Shows you the exact change it will make to Claude Code's `settings.json` (our hooks and status line, nothing else),
+   then asks before writing it. That is `~/.claude/settings.json`, or the one in `$CLAUDE_CONFIG_DIR`.
+3. Writes `~/.config/deskclock/config.toml`.
+4. Installs the `deskclock.service` user unit, and restarts the service if it is already running.
+
+Running it again is safe: it keeps the choices already in the config unless you change them (`--clock`,
+`--hide-project`, `--show-project`).
 
 New Claude Code sessions pick up the hooks. The status line under Claude Code's prompt then shows your usage too.
 
@@ -173,7 +182,7 @@ Give the clock a fixed address in your router, so it doesn't move.
 deskclock doctor                       # config, clock, hooks and service all fine?
 journalctl --user -u deskclock -f      # what the service is doing
 deskclock preview all --out preview    # render every picture to files, no clock needed
-deskclock restore                      # give the clock back the theme it had before
+deskclock restore                      # give the clock its own theme back (stops the service if it runs)
 ```
 
 Settings in `~/.config/deskclock/config.toml`:
@@ -182,16 +191,22 @@ Settings in `~/.config/deskclock/config.toml`:
 - `uploads_per_hour` sets the target hourly upload budget (default 60).
 - `max_uploads_per_hour` sets the hard cap (default 120). The clock's flash wears with every upload.
   - Past the target, a new activity word waits, but a picture is still sent for an alert, for YOUR TURN, when one
-    more session is waiting for you, and whenever the usage numbers on the clock fall more than 2 points behind.
-  - Past the cap, only alerts are sent.
+    more session is waiting for you, whenever the usage numbers on the clock fall more than 2 points behind, and to
+    leave a screen that would mislead once it's over (an answered alert, YOUR TURN, ERROR, LIMIT or OOPS).
+  - Past the cap, only alerts are sent, and taken down.
+  - Under an hour, the countdown steps 50M, 40M, 30M, 20M, 10M, 5M, 1M, so the last hour before a reset costs a few
+    uploads, not one a minute.
 
 ## Uninstall
 
 ```bash
 deskclock uninstall      # stops the service, removes exactly the hooks and status line setup added
-deskclock restore        # optional: the clock's own theme back
 uv tool uninstall desk-clock-for-claude-code
 ```
+
+Stopping the service gives the clock its own theme and settings back. `uninstall` then removes our pictures from the
+clock. If your own theme is the photo album, it leaves them: pick another theme on the clock, then run
+`deskclock uninstall` again.
 
 ## Development
 

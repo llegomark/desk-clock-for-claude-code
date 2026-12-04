@@ -38,10 +38,10 @@ GALLERY: dict[str, Screen] = {
     "planning": screen(model.PLANNING, 72, "1H", 19, "6D"),
     "tidying": screen(model.TIDYING, 76, "1H", 20, "6D"),
     "needs-you": screen(model.NEEDS_YOU, 81, "1H", 22, "6D", waiting=1),
-    "question": screen(model.QUESTION, 84, "59M", 23, "6D"),
-    "your-turn": screen(model.YOUR_TURN, 88, "45M", 24, "6D"),
+    "question": screen(model.QUESTION, 84, "50M", 23, "6D"),
+    "your-turn": screen(model.YOUR_TURN, 88, "40M", 24, "6D"),
     "oops": screen(model.OOPS, 93, "30M", 25, "6D"),
-    "limit": screen(model.LIMIT, 100, "22M", 27, "6D"),
+    "limit": screen(model.LIMIT, 100, "20M", 27, "6D"),
     "resting": screen(model.RESTING, 2, "5H", 27, "5D"),
     "team": Screen(model.AT_WORK, "", 1, Row(64, "2H"), Row(31, "4D"), team=5),
 }
