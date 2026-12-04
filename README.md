@@ -143,7 +143,9 @@ reply.
 
 - Linux with systemd (user services), Python 3.11+, [uv](https://docs.astral.sh/uv/)
 - Claude Code on a Pro or Max plan, for the usage numbers. Activity and alerts work on any plan.
-- A GeekMagic SmallTV-Ultra on the same local network as the computer (tested with firmware Ultra-V9.0.54)
+- A GeekMagic SmallTV-Ultra on the same local network as the computer (tested with firmware Ultra-V9.0.54).
+  The one this was built with came from
+  [Lazada Philippines](https://www.lazada.com.ph/products/i15700561648-s133943045216.html).
 
 ## Install
 
