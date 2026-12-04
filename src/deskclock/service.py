@@ -131,11 +131,13 @@ class Service:
         return None
 
     def fallback_on_clock(self, screen: model.Screen) -> tuple[model.Screen, str] | None:
-        """Over budget: a picture on the clock with the right numbers, with the same activity if there is one, else
-        any working picture. One with older numbers is never brought back."""
+        """Over budget: a picture on the clock with the right numbers, with the same activity (and, for the team, the
+        same count) if there is one, else a single working picture. One with older numbers is never brought back, and
+        a team picture never stands in for another count or for a single session."""
+        working = (*model.WORKING_ACTIVITIES, model.AT_WORK)
         for rule in (
-            lambda s: s.activity == screen.activity,
-            lambda s: s.activity in model.WORKING_ACTIVITIES and screen.activity in model.WORKING_ACTIVITIES,
+            lambda s: s.activity == screen.activity and s.team == screen.team,
+            lambda s: s.activity in model.WORKING_ACTIVITIES and screen.activity in working,
         ):
             for known in reversed(self.pictures.known()):
                 if rule(known) and numbers_close(known, screen):
@@ -171,8 +173,9 @@ class Service:
             self.shown_since = now
         self.shown = screen
         log.info(
-            "showing %s %s 5h=%s wk=%s",
-            screen.activity,
+            "showing %s%s %s 5h=%s wk=%s",
+            render.headline(screen),
+            f" +{screen.waiting}" if screen.waiting else "",
             screen.project or "-",
             screen.five_hour.used,
             screen.seven_day.used,
@@ -225,9 +228,10 @@ class Service:
 
     def prewarm(self, shown: model.Screen) -> None:
         """Send the alert pictures for the current numbers ahead of time, while half the hour's budget is left. Not
-        for the team screen: the next alert's project isn't known."""
+        for the team screen when project names are shown: the next alert's project isn't known."""
         key = (shown.five_hour, shown.seven_day, shown.project)
-        if key == self.prewarmed or shown.activity in (*model.ALERTS, model.AT_WORK):
+        team_with_names = shown.activity == model.AT_WORK and self.config.show_project
+        if key == self.prewarmed or shown.activity in model.ALERTS or team_with_names:
             return
         for activity in PREWARM:
             screen = model.Screen(activity, shown.project, 0, shown.five_hour, shown.seven_day)

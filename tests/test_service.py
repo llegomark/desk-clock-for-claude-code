@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import logging
+from dataclasses import replace
 from pathlib import Path
+
+import pytest
 
 from deskclock import model
 from deskclock.clock import ClockError
@@ -157,6 +161,52 @@ def test_past_the_target_a_session_that_finishes_still_reaches_the_badge(tmp_pat
     service.apply(team(3, waiting=1), 6)  # a fourth session has finished: the badge must show it
     assert service.shown == team(3, waiting=1)
     assert len(album.uploads) == 3
+
+
+def test_over_budget_a_team_picture_stands_in_only_for_the_same_count(tmp_path: Path) -> None:
+    service, album = make(tmp_path, per_hour=3, cap=10)
+    service.apply(team(5), 0)
+    service.apply(screen(model.READING), 1)
+    service.apply(screen(model.EDITING), 2)  # the target is reached
+    service.apply(team(3), 3)  # "5 AT WORK" is on the clock with the right numbers, but the wrong count
+    assert service.shown == screen(model.EDITING)
+    assert len(album.uploads) == 3
+
+
+def test_past_the_cap_the_team_falls_back_to_a_working_picture_with_the_right_numbers(tmp_path: Path) -> None:
+    service, album = make(tmp_path, per_hour=1, cap=2)
+    service.apply(screen(model.READING, five=96), 0)
+    service.apply(team(4, five=90), 1)  # numbers 6 points apart: sent; now the cap is reached
+    service.apply(team(4, five=96), 2)
+    assert service.shown == screen(model.READING, five=96)
+    assert len(album.uploads) == 2
+
+
+def test_a_single_screen_never_falls_back_to_a_team_picture(tmp_path: Path) -> None:
+    service, album = make(tmp_path, per_hour=1, cap=2)
+    service.apply(team(4, five=96), 0)
+    service.apply(screen(model.READING, five=90), 1)  # sent; now the cap is reached
+    service.apply(screen(model.EDITING, five=96), 2)  # "4 AT WORK" has the numbers, but would claim a team
+    assert service.shown == screen(model.READING, five=90)
+    assert len(album.uploads) == 2
+
+
+def test_the_log_names_the_team_and_the_badge(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    service, _ = make(tmp_path)
+    with caplog.at_level(logging.INFO, logger="deskclock"):
+        service.apply(team(4, waiting=1), 0)
+        service.apply(screen(model.READING), 1)
+    assert "showing 4 AT WORK +1 - 5h=43 wk=15" in caplog.text
+    assert "showing READING p 5h=43 wk=15" in caplog.text
+
+
+def test_with_project_names_hidden_alerts_are_prepared_on_the_team_screen(tmp_path: Path) -> None:
+    service, album = make(tmp_path)
+    service.config = replace(service.config, show_project=False)
+    service.apply(team(4), 0)
+    for _ in range(4):
+        service.prewarm(team(4))
+    assert len(album.uploads) == 4  # the team picture and the three alerts, which carry no project either
 
 
 def test_alerts_are_prepared_ahead_one_per_step(tmp_path: Path) -> None:
