@@ -27,18 +27,34 @@ class Config:
 
 
 def load(path: Path | None = None) -> Config:
+    """The config, checked: a bad value is named rather than half-used."""
+    from .clock import check_address
+
     path = path or config_path()
     with path.open("rb") as fh:
         raw = tomllib.load(fh)
     clock = raw.get("clock")
     if not isinstance(clock, str) or not clock:
         raise ValueError(f'{path}: set clock = "http://<the clock\'s IP>"')
-    return Config(
-        clock=clock.rstrip("/"),
-        show_project=bool(raw.get("show_project", True)),
-        uploads_per_hour=int(raw.get("uploads_per_hour", 60)),
-        max_uploads_per_hour=int(raw.get("max_uploads_per_hour", 120)),
-    )
+    try:
+        clock = check_address(clock)
+    except ValueError as error:
+        raise ValueError(f"{path}: the clock's address: {error}") from None
+    show_project = raw.get("show_project", True)
+    if not isinstance(show_project, bool):
+        raise ValueError(f"{path}: show_project must be true or false, not {show_project!r}")
+    target = _count(raw, "uploads_per_hour", 60, path)
+    cap = _count(raw, "max_uploads_per_hour", 120, path)
+    if cap < target:
+        raise ValueError(f"{path}: max_uploads_per_hour ({cap}) must be at least uploads_per_hour ({target})")
+    return Config(clock=clock, show_project=show_project, uploads_per_hour=target, max_uploads_per_hour=cap)
+
+
+def _count(raw: dict[str, object], key: str, default: int, path: Path) -> int:
+    value = raw.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{path}: {key} must be a whole number of at least 1, not {value!r}")
+    return value
 
 
 def write(config: Config, path: Path | None = None) -> Path:
@@ -51,8 +67,14 @@ def write(config: Config, path: Path | None = None) -> Path:
         f"uploads_per_hour = {config.uploads_per_hour}\n"
         f"max_uploads_per_hour = {config.max_uploads_per_hour}\n"
     )
-    tmp = path.with_name("." + path.name + ".tmp")
-    tmp.write_text(text)
-    tmp.chmod(0o600)
-    tmp.replace(path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)  # owner-only from the start
+    try:
+        with os.fdopen(fd, "w") as file:
+            os.fchmod(file.fileno(), 0o600)
+            file.write(text)
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return path

@@ -81,3 +81,271 @@ def test_preview_refuses_a_team_smaller_than_the_team_screen_ever_shows(tmp_path
         cli.main(["preview", "at_work", "--team", team, "--out", str(tmp_path)])
     assert stop.value.code == 2
     assert not (tmp_path / "at-work.gif").exists()
+
+
+# Setup, run again and again.
+
+import subprocess  # noqa: E402
+
+from deskclock import config as config_module  # noqa: E402
+from deskclock import model  # noqa: E402
+from deskclock.clock import Clock, ClockError  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def no_clock_and_no_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test here may reach a real clock or start the real service loop, whatever the code under test does."""
+
+    def refuse(self: Clock, *args: object, **kwargs: object) -> bytes:
+        raise AssertionError("a CLI test tried to reach a clock")
+
+    def no_service(config: object) -> int:
+        raise AssertionError("a CLI test started the service")
+
+    monkeypatch.setattr(Clock, "_request", refuse)
+    monkeypatch.setattr("deskclock.service.run", no_service)
+
+
+class Systemctl:
+    def __init__(self, active: bool = False) -> None:
+        self.calls: list[tuple[str, ...]] = []
+        self.active = active
+
+    def __call__(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        self.calls.append(args)
+        out = ("active" if self.active else "inactive") + "\n" if args[0] == "is-active" else ""
+        return subprocess.CompletedProcess(["systemctl", *args], 0, out, "")
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    for name, sub in (("XDG_CONFIG_HOME", "config"), ("XDG_STATE_HOME", "state"), ("CLAUDE_CONFIG_DIR", "claude")):
+        monkeypatch.setenv(name, str(tmp_path / sub))
+    monkeypatch.setattr(cli, "systemctl", Systemctl())
+    monkeypatch.setattr(Clock, "model", lambda self: ("SmallTV-Ultra", "V9.0.54"))
+    return tmp_path
+
+
+def settings_of(home: Path) -> dict[str, object]:
+    data = json.loads((home / "claude" / "settings.json").read_text())
+    assert isinstance(data, dict)
+    return data
+
+
+def test_setup_again_keeps_the_choices_it_was_not_given(home: Path) -> None:
+    config_module.write(config_module.Config("http://10.254.254.17", False, 30, 90))
+    assert cli.main(["setup", "--clock", "http://10.254.254.20", "--yes"]) == 0
+    assert config_module.load() == config_module.Config("http://10.254.254.20", False, 30, 90)
+
+
+def test_setup_can_show_project_names_again(home: Path) -> None:
+    config_module.write(config_module.Config("http://10.254.254.17", show_project=False))
+    assert cli.main(["setup", "--show-project", "--yes"]) == 0
+    assert config_module.load().show_project is True
+
+
+def test_setup_restarts_a_running_service_so_it_reads_the_new_config(home: Path) -> None:
+    cli.systemctl.active = True  # type: ignore[attr-defined]
+    assert cli.main(["setup", "--clock", "http://10.254.254.20", "--yes"]) == 0
+    assert ("restart", cli.UNIT) in cli.systemctl.calls  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("address", ["http://example.com", "10.254.254.17", "http://8.8.8.8"])
+def test_setup_with_a_bad_address_says_so_and_writes_nothing(
+    home: Path, address: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["setup", "--clock", address, "--yes"]) == 2
+    assert "address" in capsys.readouterr().err
+    assert not (home / "config").exists() and not (home / "claude").exists()
+
+
+def test_setup_with_the_clock_away_says_so_and_writes_nothing(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def away(self: Clock) -> tuple[str, str]:
+        raise ClockError("timed out")
+
+    monkeypatch.setattr(Clock, "model", away)
+    assert cli.main(["setup", "--clock", "http://10.254.254.17", "--yes"]) == 1
+    assert "reach" in capsys.readouterr().err
+    assert not (home / "config").exists() and not (home / "claude").exists()
+
+
+def test_setup_declined_writes_nothing_and_starts_nothing(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("builtins.input", lambda prompt: "n")
+    assert cli.main(["setup", "--clock", "http://10.254.254.17", "--start"]) == 1
+    assert not (home / "config").exists()
+    assert not any(call[0] in ("enable", "restart") for call in cli.systemctl.calls)  # type: ignore[attr-defined]
+
+
+def test_setup_writes_the_address_as_the_clock_is_reached(home: Path) -> None:
+    assert cli.main(["setup", "--clock", "http://10.254.254.17/", "--yes"]) == 0
+    assert config_module.load().clock == "http://10.254.254.17"
+
+
+def test_claude_config_dir_is_where_the_settings_are(home: Path) -> None:
+    assert cli.claude_settings_path() == home / "claude" / "settings.json"
+
+
+# settings.json, carefully.
+
+
+def test_a_symlinked_settings_file_is_written_through_not_replaced(tmp_path: Path) -> None:
+    dotfiles = tmp_path / "dotfiles" / "settings.json"
+    dotfiles.parent.mkdir()
+    dotfiles.write_text(json.dumps(THEIRS))
+    link = tmp_path / "settings.json"
+    link.symlink_to(dotfiles)
+    assert cli.change_settings(link, cli.with_hooks, yes=True)
+    assert link.is_symlink()
+    assert "deskclock.report" in dotfiles.read_text()
+
+
+def test_the_settings_keep_their_indent_and_characters(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"model": "opus", "note": "café"}, indent=4, ensure_ascii=False) + "\n")
+    assert cli.change_settings(path, cli.with_hooks, yes=True)
+    text = path.read_text()
+    assert '\n    "model": "opus"' in text and "café" in text
+
+
+def test_settings_changed_while_asking_are_not_overwritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps(THEIRS))
+
+    def meanwhile(prompt: str) -> str:
+        path.write_text(json.dumps({**THEIRS, "model": "sonnet"}))  # Claude Code saved a change
+        return "y"
+
+    monkeypatch.setattr("builtins.input", meanwhile)
+    assert cli.change_settings(path, cli.with_hooks, yes=False) is False
+    assert json.loads(path.read_text())["model"] == "sonnet"
+    assert "changed" in capsys.readouterr().err
+
+
+SHARED = {
+    "hooks": {
+        "Stop": [
+            {
+                "hooks": [
+                    {"type": "command", "command": "/usr/bin/notify-send done"},
+                    {"type": "command", "command": "/venv/bin/python -I -m deskclock.report hook", "async": True},
+                ]
+            }
+        ]
+    }
+}
+
+
+def test_a_hook_of_theirs_in_an_entry_with_ours_is_kept() -> None:
+    theirs = {"type": "command", "command": "/usr/bin/notify-send done"}
+    assert cli.without_hooks(SHARED) == {"hooks": {"Stop": [{"hooks": [theirs]}]}}
+    assert theirs in [h for e in cli.with_hooks(SHARED)["hooks"]["Stop"] for h in e["hooks"]]
+
+
+@pytest.mark.parametrize(
+    "content", ["{not json", "[]", '{"hooks": []}', '{"hooks": {"Stop": {}}}', '{"hooks": {"Stop": [3]}}']
+)
+def test_broken_settings_are_refused_with_a_message(
+    tmp_path: Path, content: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(content)
+    assert cli.change_settings(path, cli.with_hooks, yes=True) is False
+    assert path.read_text() == content
+    assert str(path) in capsys.readouterr().err
+
+
+# The other commands.
+
+
+def test_doctor_copes_with_any_status_line_and_spots_a_missing_python(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config_module.write(config_module.Config("http://10.254.254.17"))
+    hooks = {
+        e: [{"hooks": [{"type": "command", "command": "/gone/python -I -m deskclock.report hook"}]}]
+        for e in cli.HOOK_EVENTS
+    }
+    (home / "claude").mkdir()
+    (home / "claude" / "settings.json").write_text(json.dumps({"statusLine": "text", "hooks": hooks}))
+    assert cli.main(["doctor"]) == 1
+    out = capsys.readouterr().out
+    assert "status line: not ours" in out and "/gone/python" in out
+
+
+def test_restore_with_the_service_running_stops_it_which_puts_the_settings_back(home: Path) -> None:
+    cli.systemctl.active = True  # type: ignore[attr-defined]
+    config_module.write(config_module.Config("http://10.254.254.17"))
+    assert cli.main(["restore"]) == 0
+    assert ("stop", cli.UNIT) in cli.systemctl.calls  # type: ignore[attr-defined]
+
+
+def test_run_with_a_bad_config_stops_with_a_message(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = config_module.config_path()
+    path.parent.mkdir(parents=True)
+    path.write_text('clock = "http://10.254.254.17"\nshow_project = "false"\n')
+    assert cli.main(["run"]) == 2
+    assert "show_project" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("used", ["abc", "43,x", "101", "1,2,3", "-5"])
+def test_preview_refuses_numbers_that_are_not_percentages(tmp_path: Path, used: str) -> None:
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["preview", "reading", "--used", used, "--out", str(tmp_path)])
+    assert stop.value.code == 2
+
+
+def test_the_unit_writes_where_the_settings_are_saved_and_gives_up_on_a_bad_config() -> None:
+    text = cli.unit_text()
+    assert "network-online" not in text
+    assert f"ReadWritePaths=-{config_module.state_dir()}" in text
+    assert "RestartPreventExitStatus=2" in text
+
+
+# Config values.
+
+
+@pytest.mark.parametrize(
+    ("line", "word"),
+    [
+        ('show_project = "false"', "show_project"),
+        ('uploads_per_hour = "lots"', "uploads_per_hour"),
+        ("uploads_per_hour = 0", "uploads_per_hour"),
+        ("max_uploads_per_hour = -1", "max_uploads_per_hour"),
+        ("uploads_per_hour = 100\nmax_uploads_per_hour = 50", "max_uploads_per_hour"),
+    ],
+)
+def test_a_bad_config_value_is_named(tmp_path: Path, line: str, word: str) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(f'clock = "http://10.254.254.17"\n{line}\n')
+    with pytest.raises(ValueError, match=word):
+        config_module.load(path)
+
+
+def test_a_config_with_a_bad_address_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text('clock = "http://example.com"\n')
+    with pytest.raises(ValueError, match="address"):
+        config_module.load(path)
+
+
+def test_the_config_is_written_owner_only(tmp_path: Path) -> None:
+    path = config_module.write(config_module.Config("http://10.254.254.17"), tmp_path / "c" / "config.toml")
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+# Where the reporter and the service meet.
+
+
+def test_without_xdg_runtime_dir_the_users_run_folder_is_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.delenv("DESKCLOCK_RUNTIME_DIR", raising=False)
+    run_user = tmp_path / "run" / "user"
+    (run_user / str(os.getuid())).mkdir(parents=True)
+    monkeypatch.setattr(model, "RUN_USER", run_user)
+    assert model.runtime_dir() == run_user / str(os.getuid()) / "deskclock"

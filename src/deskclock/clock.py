@@ -87,6 +87,25 @@ def _check_base_url(base_url: str, *, allow_loopback: bool) -> str:
     return f"http://{host}" + (f":{port}" if port else "")
 
 
+def check_address(base_url: str) -> str:
+    """The clock's address as it will be used (http://<private LAN IP>[:port]); ValueError says what is wrong."""
+    return _check_base_url(base_url, allow_loopback=False)
+
+
+OUR_NAME: Final = re.compile(re.escape(PREFIX) + r"[0-9a-f]{12}\.gif")
+
+
+def remove_our_pictures(clock: Clock) -> int:
+    """Delete every picture of ours (dc-<12 hex digits>.gif) from the clock; returns how many. Only once the clock
+    plays another theme than the photo album: a picture that may be playing is never deleted."""
+    if clock.settings().get("theme") == PHOTO_ALBUM_THEME:
+        raise ClockError("the clock is still on its photo album theme: pick another theme on it first")
+    names = sorted(name for name in clock.list_images() if OUR_NAME.fullmatch(name))
+    for name in names:
+        clock.delete(name)
+    return len(names)
+
+
 def _check_name(name: str) -> None:
     if not isinstance(name, str) or not NAME_RE.fullmatch(name):
         raise ValueError(f"not a picture name we use: {name!r}")

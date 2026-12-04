@@ -755,3 +755,23 @@ def test_a_file_named_like_ours_that_isnt_ours_is_never_touched(theirs: str, tic
             ticker.advance(1)
         assert theirs in fake.files
         assert fake.violations == []
+
+
+def test_our_pictures_can_be_removed_once_the_clock_shows_another_theme() -> None:
+    from deskclock.clock import remove_our_pictures
+
+    ours_a, ours_b = named(pic("a")), named(pic("b"))
+    theirs = {"holiday.jpg": b"h" * 3000, "dc-cat.gif": b"c" * 3000}
+    with FakeClock(files={ours_a: pic("a"), ours_b: pic("b"), **theirs}, theme=1) as fake:
+        assert remove_our_pictures(connect(fake)) == 2
+        assert set(fake.files) == set(theirs)
+        assert fake.violations == []
+
+
+def test_our_pictures_stay_while_the_clock_plays_its_album() -> None:
+    from deskclock.clock import remove_our_pictures
+
+    with FakeClock(files={named(pic("a")): pic("a")}, theme=3) as fake:
+        with pytest.raises(ClockError, match="theme"):
+            remove_our_pictures(connect(fake))
+        assert len(fake.files) == 1

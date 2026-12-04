@@ -74,15 +74,22 @@ AT_WORK = "AT WORK"
 TEAM_FROM = 3
 
 
+RUN_USER = Path("/run/user")
+
+
 def runtime_dir() -> Path:
     """Where the reporter and the service meet: $DESKCLOCK_RUNTIME_DIR, else $XDG_RUNTIME_DIR/deskclock, else
-    ~/.cache/deskclock/run. The directory is owner-only (0700)."""
+    /run/user/<uid>/deskclock (where systemd puts $XDG_RUNTIME_DIR: Claude Code may run without it, as over some ssh
+    logins, while the service has it), else ~/.cache/deskclock/run. The directory is owner-only (0700)."""
     explicit = os.environ.get("DESKCLOCK_RUNTIME_DIR")
     if explicit:
         return Path(explicit)
     xdg = os.environ.get("XDG_RUNTIME_DIR")
     if xdg:
         return Path(xdg) / "deskclock"
+    mine = RUN_USER / str(os.getuid())
+    if mine.is_dir() and mine.stat().st_uid == os.getuid():
+        return mine / "deskclock"
     return Path.home() / ".cache" / "deskclock" / "run"
 
 
