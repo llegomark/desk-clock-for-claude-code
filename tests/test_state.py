@@ -787,3 +787,32 @@ def test_a_file_written_again_after_it_was_judged_stale_is_kept(runtime: Path, m
     monkeypatch.setattr(state_module, "_read", read_then_rewrite)
     load(runtime, NOW)
     assert path.exists()
+
+
+@pytest.mark.parametrize(("ahead", "kept"), [(2 * HOUR, True), (DAY + 1, False)])
+def test_a_session_from_more_than_a_day_ahead_is_tidied_away(runtime: Path, ahead: float, kept: bool) -> None:
+    path = session_file(runtime, "ahead", at=NOW + ahead)
+    load(runtime, NOW)
+    assert path.exists() is kept
+
+
+@pytest.mark.parametrize(("age", "kept"), [(50 * MIN, True), (2 * HOUR, False)])
+def test_a_killed_status_lines_temporary_usage_file_is_swept_up(runtime: Path, age: float, kept: bool) -> None:
+    leftover = write(runtime / ".usage.json.123-deadbeef.tmp", "{}", mtime_age=age)
+    load(runtime, NOW)
+    assert leftover.exists() is kept
+
+
+def test_tidying_never_waits_for_a_hook_that_holds_the_lock(runtime: Path) -> None:
+    import fcntl
+
+    path = session_file(runtime, "old", at=NOW - 2 * DAY)
+    fd = os.open(runtime / "sessions", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # a hook is writing
+        assert load(runtime, NOW)[0] == []  # returns at once: the file is tidied next time
+        assert path.exists()
+    finally:
+        os.close(fd)
+    load(runtime, NOW)
+    assert not path.exists()

@@ -55,7 +55,7 @@ OOPS_FOR = 3.0  # seconds OOPS shows before the activity before it returns
 ALERT_FOR = 30 * 60.0  # an alert stays an alert this long, then becomes YOUR TURN...
 YOUR_TURN_UNTIL = 2 * 3600.0  # ...until it is this old, then RESTING
 QUIET_AFTER = 30 * 60.0  # every other activity rests after this long without an event
-STALE_AFTER = 24 * 3600.0  # session files older than this are deleted
+STALE_AFTER = 24 * 3600.0  # session files older than this (or this far in the future) are deleted
 ENDED_FOR = 5 * 60.0  # an ended session (the reporter rests it at SessionEnd) is deleted after this long
 TEMP_FOR = 3600.0  # a reporter's temporary file this old was left by a killed hook, and is deleted
 FUTURE_SLACK = 10 * 60.0  # an event further in the future than this can't be trusted
@@ -84,13 +84,16 @@ class Session:
 
 
 def load(runtime: Path, now: float) -> tuple[list[Session], dict[str, object] | None]:
-    """Read the session files (sorted by key) and ``usage.json`` in ``runtime``.
+    """Read the session files (sorted by key) and ``usage.json`` in ``runtime``, and tidy up.
 
     Malformed files, other schema versions, symlinks and anything that isn't a regular file are skipped, and a
-    symlinked sessions folder isn't read. Session files whose event (or mtime, when they can't be read) is more than
-    24 h before ``now`` are deleted; symlinks and non-regular files never are. The usage comes back as
+    symlinked sessions folder isn't read. Deleted: session files whose event (or mtime, when they can't be read) is
+    more than 24 h before or after ``now``, sessions ended more than ENDED_FOR ago, and temporary files a killed hook
+    or status line left (older than TEMP_FOR), here and in ``sessions``; symlinks and non-regular files never are.
+    Session files are deleted only while no hook holds the lock, else next time. The usage comes back as
     ``{"v", "at", "five_hour"?, "seven_day"?}`` with only well-formed windows, each ``{"used", "resets_at"}``.
     """
+    _sweep_temporaries(runtime, now)
     return _load_sessions(runtime / "sessions", now), _load_usage(runtime / "usage.json")
 
 
@@ -226,10 +229,12 @@ def _load_sessions(folder: Path, now: float) -> list[Session]:
 
 
 def _expired(session: Session | None, mtime: float, now: float) -> bool:
-    """A file to delete: its event (or mtime, when it can't be read) is over a day old, or its session has ended."""
+    """A file to delete: its event (or mtime, when it can't be read) is over a day old or a day ahead, or its
+    session has ended."""
     if session is None:
-        return now - mtime > STALE_AFTER
-    return now - session.at > (ENDED_FOR if session.activity == RESTING else STALE_AFTER)
+        return abs(now - mtime) > STALE_AFTER
+    age = now - session.at
+    return age < -STALE_AFTER or age > (ENDED_FOR if session.activity == RESTING else STALE_AFTER)
 
 
 def _is_temporary(name: str) -> bool:
@@ -244,11 +249,29 @@ def _old_temporary(name: str, dir_fd: int, now: float) -> bool:
     return stat.S_ISREG(info.st_mode) and now - info.st_mtime > TEMP_FOR
 
 
+def _sweep_temporaries(folder: Path, now: float) -> None:
+    """Delete the temporary files a killed status line left beside usage.json."""
+    try:
+        dir_fd = os.open(folder, _DIR_FLAGS)
+    except OSError:
+        return
+    try:
+        with os.scandir(dir_fd) as entries:
+            old = [e.name for e in entries if _is_temporary(e.name) and _old_temporary(e.name, dir_fd, now)]
+        for name in old:
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
 def _delete(dir_fd: int, names: list[str], now: float) -> None:
     """Delete files judged stale, holding the reporter's lock and judging each again: a hook may have written a new
-    event since it was read."""
-    with contextlib.suppress(OSError):
-        fcntl.flock(dir_fd, fcntl.LOCK_EX)
+    event since it was read. While a hook holds the lock, nothing is deleted: the screen mustn't wait for it."""
+    try:
+        fcntl.flock(dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return  # next time
     for name in names:
         if _is_temporary(name):
             still = _old_temporary(name, dir_fd, now)
