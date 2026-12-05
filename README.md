@@ -75,7 +75,8 @@ limit.
 
 An alert stays up until it is answered: the tool runs, Claude moves on to something else, or the turn ends. A helper
 agent working meanwhile doesn't hide it. Claude Code sends no event at the moment you approve a prompt, so after you
-approve a long command, NEEDS YOU stays until that command finishes.
+approve a long command, NEEDS YOU stays until that command finishes. If you press Esc on a prompt, nothing follows
+until Claude Code's idle reminder, about a minute later, which brings up YOUR TURN.
 
 <table>
   <tr>
@@ -182,20 +183,23 @@ Give the clock a fixed address in your router, so it doesn't move.
 deskclock doctor                       # config, clock, hooks and service all fine?
 journalctl --user -u deskclock -f      # what the service is doing
 deskclock preview all --out preview    # render every picture to files, no clock needed
-deskclock restore                      # give the clock its own theme back (stops the service if it runs)
+deskclock restore                      # stop the service and give the clock its own theme back
 ```
 
 Settings in `~/.config/deskclock/config.toml`:
 
 - `show_project = false` hides the project name.
 - `uploads_per_hour` sets the target hourly upload budget (default 60).
-- `max_uploads_per_hour` sets the hard cap (default 120). The clock's flash wears with every upload.
+- `max_uploads_per_hour` sets the hard cap (default 120, or the target if that is higher). The clock's flash wears
+  with every upload.
   - Past the target, a new activity word waits, but a picture is still sent for an alert, for YOUR TURN, when one
-    more session is waiting for you, whenever the usage numbers on the clock fall more than 2 points behind, and to
-    leave a screen that would mislead once it's over (an answered alert, YOUR TURN, ERROR, LIMIT or OOPS).
-  - Past the cap, only alerts are sent, and taken down.
-  - Under an hour, the countdown steps 50M, 40M, 30M, 20M, 10M, 5M, 1M, so the last hour before a reset costs a few
-    uploads, not one a minute.
+    more session is waiting for you, whenever the usage numbers on the clock fall more than 2 points behind or a
+    countdown moves on, and to leave a screen that would mislead once it's over (an answered alert, YOUR TURN, ERROR,
+    LIMIT or OOPS).
+  - Past the cap, only a new alert is sent, and its picture taken down once it is answered.
+  - A picture with an older countdown stands in for up to 15 seconds while the new one is sent. Under an hour, the
+    countdown steps 50M, 40M, 30M, 20M, 10M, 5M, 1M, so the last hour before a reset costs a few uploads, not one a
+    minute.
 
 ## Uninstall
 
@@ -204,9 +208,9 @@ deskclock uninstall      # stops the service, removes exactly the hooks and stat
 uv tool uninstall desk-clock-for-claude-code
 ```
 
-Stopping the service gives the clock its own theme and settings back. `uninstall` then removes our pictures from the
-clock. If your own theme is the photo album, it leaves them: pick another theme on the clock, then run
-`deskclock uninstall` again.
+Stopping the service gives the clock its own theme and settings back. If the service wasn't running, or couldn't
+reach the clock as it stopped, `uninstall` puts them back itself. It then removes our pictures from the clock. If your
+own theme is the photo album, it leaves them: pick another theme on the clock, then run `deskclock uninstall` again.
 
 ## Development
 
