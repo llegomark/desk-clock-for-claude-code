@@ -111,8 +111,12 @@ def usage_path() -> Path:
 #    "prev": <activity before OOPS (or to resume after an automatic compaction), or null>,
 #    "seen": <unix seconds float of the last status-line run for this session, or null>,
 #    "alert_by": <while an alert is up: "" when the session raised it, else a 16-hex key for the helper agent>,
-#    "alert_call": <while an alert is up: a 16-hex key for the tool call it waits on, or null>,
-#    "usage_key": <16-hex key for the usage its status line last reported, or null>}
+#    "alert_call": <while an alert is up: the tool call it waits on, or null>,
+#    "done_call": <the tool call that finished last, or null>,
+#    "usage_key": <16-hex key for the usage windows its status line last reported, or null>,
+#    "reply_key": <16-hex key for the reply they came with, or null>}
+#   A tool call is [<16-hex key for agent and tool>, <16-hex key for agent, tool and input>,
+#   <16-hex key for its tool_use_id, or null>].
 #   The keys are hashes keyed by the session id, which is never written. SessionEnd rests the session (RESTING)
 #   and the service deletes it a few minutes later.
 #

@@ -404,7 +404,9 @@ def test_hook_writes_the_session_file(runtime: Path) -> None:
         "seen": None,
         "alert_by": None,
         "alert_call": None,
+        "done_call": None,
         "usage_key": None,
+        "reply_key": None,
     }
     assert mode_of(runtime) == 0o700
     assert mode_of(runtime / "sessions") == 0o700
@@ -659,7 +661,9 @@ def test_statusline_marks_the_session_seen(runtime: Path) -> None:
         "seen": NOW + 1,
         "alert_by": None,
         "alert_call": None,
+        "done_call": None,
         "usage_key": None,
+        "reply_key": None,
     }
 
 
@@ -674,7 +678,9 @@ def test_statusline_creates_a_ready_session(runtime: Path) -> None:
         "seen": NOW,
         "alert_by": None,
         "alert_call": None,
+        "done_call": None,
         "usage_key": None,
+        "reply_key": None,
     }
     assert mode_of(session_path(runtime)) == 0o600
 
@@ -857,19 +863,22 @@ def test_nothing_but_minimal_fields_is_ever_written(runtime: Path) -> None:
         event("Stop", last_assistant_message=f"done {m[10]}", **base),
         event("StopFailure", error="rate_limit", last_assistant_message=m[10], error_details=m[11], **base),
         event("SubagentStop", last_assistant_message=m[10], agent_transcript_path=f"/{m[0]}", **base),
+        event("PermissionRequest", tool_name="Bash", tool_input={"command": f"rm {m[3]}"}, agent_id=m[4], **base),
+        event("PreToolUse", tool_name="AskUserQuestion", tool_input={"q": m[9]}, tool_use_id=m[11], **base),
+        event("PreToolUse", tool_name="Bash", tool_input={"command": m[3]}, tool_use_id=m[5], agent_id=m[4], **base),
     ]
     big = json.dumps(event("PreToolUse", tool_name="Write", tool_input={"file_path": f"/{m[5]}", "content": ""}))
     payloads.append((big[: -len('""}}')] + '"' + m[6] * 2000).encode())  # truncated: the fallback path
     for n, payload in enumerate(payloads):
-        hook(payload, now=NOW + n)
+        hook(payload, now=NOW + 10 * n)
+        written = files_under(runtime)
         statusline(status(limits(FIVE, WEEK), transcript_path=f"/{m[0]}", cwd=f"/home/{m[1]}/code/my-app"), now=NOW + n)
-
-    written = files_under(runtime)
-    assert {p.name for p in written} == {session_path(runtime).name, "usage.json"}
-    for path in written:
-        data = path.read_bytes()
-        for marker in [*MARKERS, SID]:
-            assert marker.encode() not in data, (path.name, marker)
+        written += files_under(runtime)
+        assert {p.name for p in written} <= {session_path(runtime).name, "usage.json"}
+        for path in written:
+            data = path.read_bytes()
+            for marker in [*MARKERS, SID]:
+                assert marker.encode() not in data, (n, path.name, marker)
 
 
 # --- the module itself -----------------------------------------------------------------------------------------
@@ -1145,3 +1154,48 @@ def test_in_the_same_window_the_higher_number_is_kept(runtime: Path) -> None:
 
 def test_a_session_file_claiming_schema_true_is_not_ours() -> None:
     assert report.Session.from_json({"v": True, "activity": READING, "project": "x", "at": 1.0}) is None
+
+
+# --- answers whose events don't look like the question ----------------------------------------------------------
+
+
+def test_an_answered_question_comes_down_though_the_answer_changed_its_input(runtime: Path) -> None:
+    question = {"questions": [{"question": "Which?", "options": ["a", "b"]}]}
+    ask = event("PreToolUse", tool_name="AskUserQuestion", tool_input=question, tool_use_id="toolu_1")
+    answered = event(
+        "PostToolUse",
+        tool_name="AskUserQuestion",
+        tool_input={**question, "answers": {"Which?": "a"}},
+        tool_use_id="toolu_1",
+    )
+    assert activity_after(runtime, (ask, NOW), (answered, NOW + 9)) == THINKING
+
+
+def test_an_approved_command_edited_on_the_way_answers_the_alert(runtime: Path) -> None:
+    edited = event("PostToolUse", tool_name="Bash", tool_input={"command": "rm -rf build/tmp"})
+    assert activity_after(runtime, (event("PermissionRequest", **BASH_X), NOW), (edited, NOW + 9)) == RUNNING
+
+
+def test_a_sibling_tool_starting_with_the_prompt_leaves_the_alert_up(runtime: Path) -> None:
+    sibling = event("PreToolUse", tool_name="Grep", tool_input={"pattern": "x"}, tool_use_id="toolu_2")
+    assert activity_after(runtime, (event("PermissionRequest", **BASH_X), NOW), (sibling, NOW + 0.5)) == NEEDS_YOU
+
+
+def test_an_alert_that_lost_the_race_to_its_own_answer_stays_down(runtime: Path) -> None:
+    hook(event("PreToolUse", **BASH_X), now=NOW)
+    hook(event("PostToolUse", **BASH_X), now=NOW + 0.30)
+    assert activity_after(runtime, (event("PermissionRequest", **BASH_X), NOW + 0.05)) == RUNNING
+
+
+def test_a_late_status_line_after_the_end_brings_back_no_old_numbers(runtime: Path) -> None:
+    statusline(status(limits((12.0, R1)), session_id="idle"), now=NOW)
+    statusline(status(limits((62.0, R2)), session_id="busy"), now=NOW + 10)
+    hook(event("SessionEnd", reason="exit", session_id="idle"), now=NOW + 20)
+    statusline(status(limits((12.0, R1)), session_id="idle"), now=NOW + 20.5)
+    assert saved_usage(runtime)["five_hour"] == {"used": 62.0, "resets_at": R2}
+
+
+def test_a_status_line_that_only_drops_a_passed_window_does_not_freshen_old_numbers(runtime: Path) -> None:
+    statusline(status(limits((40.0, R1), (15.0, R2)), cost={"total_api_duration_ms": 1000}), now=NOW)
+    statusline(status(limits(week=(15.0, R2)), cost={"total_api_duration_ms": 1000}), now=NOW + 7 * 3600)
+    assert saved_usage(runtime)["at"] == NOW

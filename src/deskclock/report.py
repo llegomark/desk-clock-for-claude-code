@@ -67,6 +67,7 @@ MAX_INPUT_BYTES = 16 * 1024 * 1024  # a Write tool's content can be huge; past t
 SALVAGE_BYTES = 64 * 1024  # unparsable input: look for the common fields here (they come first in a payload)
 MAX_COMMAND_CHARS = 100_000  # a longer Bash command is judged by its start
 ORDER_SLACK = 2.0  # an event this much older than the one saved lost the race to the lock: it changes nothing
+ALERT_GRACE = 2.0  # the asking agent's other tools starting this soon after its alert were started with it
 WAITING = "usage: waiting for first reply"
 
 _READ_LIMIT = 64 * 1024  # our own files are tiny
@@ -506,8 +507,10 @@ class Session:
     prev: str | None = None
     seen: float | None = None
     alert_by: str | None = None  # while an alert is up: the agent that raised it ("" for the session itself)
-    alert_call: str | None = None  # ...and the tool call it waits on, when known
-    usage_key: str | None = None  # the usage this session's status line last reported
+    alert_call: Call | None = None  # ...and the tool call it waits on, when known
+    done_call: Call | None = None  # the tool call that finished last
+    usage_key: str | None = None  # the usage windows this session's status line last reported
+    reply_key: str | None = None  # ...and the reply they came with
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -518,8 +521,10 @@ class Session:
             "prev": self.prev,
             "seen": self.seen,
             "alert_by": self.alert_by,
-            "alert_call": self.alert_call,
+            "alert_call": self.alert_call.to_json() if self.alert_call else None,
+            "done_call": self.done_call.to_json() if self.done_call else None,
             "usage_key": self.usage_key,
+            "reply_key": self.reply_key,
         }
 
     @classmethod
@@ -542,8 +547,10 @@ class Session:
             prev=prev if isinstance(prev, str) and prev in ALL_ACTIVITIES else None,
             seen=_number(data.get("seen")),
             alert_by=_key(data.get("alert_by"), empty=True),
-            alert_call=_key(data.get("alert_call")),
+            alert_call=Call.from_json(data.get("alert_call")),
+            done_call=Call.from_json(data.get("done_call")),
             usage_key=_key(data.get("usage_key")),
+            reply_key=_key(data.get("reply_key")),
         )
 
 
@@ -555,6 +562,49 @@ def _key(value: object, *, empty: bool = False) -> str | None:
     if isinstance(value, str) and (_KEY.fullmatch(value) or (empty and value == "")):
         return value
     return None
+
+
+@dataclass(frozen=True)
+class Call:
+    """Keys for a tool call: its agent and tool, the same with its input, and its tool_use_id when the event has one.
+
+    PermissionRequest carries no tool_use_id, so the tool and its input are what tie a permission prompt to the
+    tool's own events. A PostToolUse may carry other input than the prompt did: an AskUserQuestion's answers are
+    added to it, and a PreToolUse hook may have changed it.
+    """
+
+    tool: str
+    input: str
+    use: str | None = None
+
+    def same(self, other: Call | None) -> bool:
+        """Whether `other` is this very call: by tool_use_id when both have one, else by tool and input."""
+        if other is None:
+            return False
+        if self.use and other.use:
+            return self.use == other.use
+        return self.input == other.input
+
+    def finished_by(self, other: Call | None) -> bool:
+        """Whether the PostToolUse(Failure) call `other` is this one finishing: by tool_use_id when both have one,
+        else by agent and tool, whatever the input became on the way."""
+        if other is None:
+            return False
+        if self.use and other.use:
+            return self.use == other.use
+        return self.tool == other.tool
+
+    def to_json(self) -> list[str | None]:
+        return [self.tool, self.input, self.use]
+
+    @classmethod
+    def from_json(cls, data: object) -> Call | None:
+        if not isinstance(data, list) or len(data) != 3:
+            return None
+        tool, call_input, use = _key(data[0]), _key(data[1]), _key(data[2])
+        if tool is None or call_input is None or (use is None and data[2] is not None):
+            return None
+        return cls(tool, call_input, use)
 
 
 def session_file_name(session_id: str) -> str:
@@ -569,12 +619,13 @@ class Event:
     name: str
     activity: str
     agent: str  # a key for the helper agent the event comes from; "" for the session itself
-    call: str | None = None  # a key for the tool call, for tool events and PermissionRequest
+    call: Call | None = None  # the tool call, for tool events and PermissionRequest
     detail: str = ""  # SessionStart's source, PreCompact's trigger
 
 
 # Events that end what the owner was asked: the turn is over, or the owner has typed.
 _ANSWERS_ANY_ALERT = frozenset({"UserPromptSubmit", "Stop", "StopFailure", "SessionStart", "PreCompact"})
+_FINISHED = frozenset({"PostToolUse", "PostToolUseFailure"})
 
 
 def after_event(old: Session | None, event: Event, project: str, now: float) -> Session | None:
@@ -583,7 +634,8 @@ def after_event(old: Session | None, event: Event, project: str, now: float) -> 
     - An alert stays up until it is answered (see _answers): hooks run in parallel and their writes can land in any
       order, and a helper agent can keep working while the owner is being asked something.
     - Any other event that lost the race to the lock against one up to ORDER_SLACK seconds newer is dropped. An
-      alert never is: it must go up even if its tool's own PreToolUse got there first.
+      alert is only when its own tool call has already finished: it must go up even if the call's PreToolUse got
+      there first.
     - The idle reminder doesn't hide an ERROR or a LIMIT.
     - The project is the one first seen: Claude may `cd` within the session (the status line knows better).
     """
@@ -591,7 +643,9 @@ def after_event(old: Session | None, event: Event, project: str, now: float) -> 
     if old is not None:
         if not alert and 0 < old.at - now <= ORDER_SLACK:
             return None
-        if old.activity in ALERTS and not alert and not _answers(old, event):
+        if alert and old.at > now and event.call is not None and event.call.finished_by(old.done_call):
+            return None  # answered already
+        if old.activity in ALERTS and not alert and not _answers(old, event, now):
             return None
         if alert and old.activity == event.activity and event.name == "Notification":
             return None  # a reminder of the alert that is up: keep it as it was raised
@@ -612,16 +666,20 @@ def after_event(old: Session | None, event: Event, project: str, now: float) -> 
         seen=old.seen if old else None,
         alert_by=event.agent if alert else None,
         alert_call=event.call if alert else None,
+        done_call=event.call if event.name in _FINISHED else old.done_call if old else None,
         usage_key=old.usage_key if old else None,
+        reply_key=old.reply_key if old else None,
     )
 
 
-def _answers(old: Session, event: Event) -> bool:
+def _answers(old: Session, event: Event, now: float) -> bool:
     """Whether `event` answers the alert `old` shows.
 
     The end of the turn does, and so does the idle reminder. Otherwise only the agent that raised the alert can: its
     asking tool finishing (approved), its moving on to another tool (refused, with a word on what to do instead), or
-    its finishing altogether. An alert saved without who raised it gives way to anything.
+    its finishing altogether. A tool it starts within ALERT_GRACE of the alert was started alongside the asking one
+    (Claude runs some tools in parallel), so it is no answer. An alert saved without who raised it gives way to
+    anything.
     """
     if event.name in _ANSWERS_ANY_ALERT or (event.name == "Notification" and event.activity == YOUR_TURN):
         return True
@@ -631,10 +689,11 @@ def _answers(old: Session, event: Event) -> bool:
         return False
     if event.name == "SubagentStop":
         return True
+    asked = old.alert_call
     if event.name == "PreToolUse":
-        return old.alert_call is None or event.call != old.alert_call
-    if event.name in ("PostToolUse", "PostToolUseFailure"):
-        return old.alert_call is None or event.call == old.alert_call
+        return now - old.at >= ALERT_GRACE and (asked is None or not asked.same(event.call))
+    if event.name in _FINISHED:
+        return asked is None or asked.finished_by(event.call)
     return False
 
 
@@ -649,21 +708,29 @@ def _before_oops(old: Session | None) -> str | None:
     return old.activity
 
 
-def after_statusline(old: Session | None, project: str, now: float, usage_key: str | None) -> Session:
-    """The session once its status line has run: seen now, with the project Claude was started in.
+def after_statusline(old: Session | None, project: str, now: float, report: Report) -> Session:
+    """The session once its status line has run: seen now, with the project Claude was started in, and what it
+    reported.
 
     It says nothing about an alert: the status line also runs on timers, so a run is no sign of an answer.
     """
     if old is None:
-        return Session(READY, project, now, None, now, usage_key=usage_key)
-    return replace(old, project=project or old.project, seen=now, usage_key=usage_key or old.usage_key)
+        return Session(READY, project, now, None, now, usage_key=report.windows, reply_key=report.reply)
+    return replace(
+        old,
+        project=project or old.project,
+        seen=now,
+        usage_key=report.windows or old.usage_key,
+        reply_key=report.reply or old.reply_key,
+    )
 
 
 def after_session_end(old: Session | None, now: float) -> Session | None:
-    """RESTING, so that a status line still on its way can't bring the session back (the service tidies it away)."""
+    """RESTING, so that a status line still on its way can't bring the session back (the service tidies it away),
+    nor its old numbers."""
     if old is None:
         return None
-    return Session(RESTING, old.project, now, None, old.seen)
+    return Session(RESTING, old.project, now, None, old.seen, usage_key=old.usage_key, reply_key=old.reply_key)
 
 
 # --- usage -----------------------------------------------------------------------------------------------------
@@ -709,12 +776,25 @@ def merge_usage(saved: Windows, fresh: Windows) -> Windows:
     return merged
 
 
-def usage_key(fresh: Windows, payload: Mapping[str, object]) -> str:
-    """A short key for what a status-line run reports: the windows, and how long the session has spent on API calls
-    (it grows with every reply, so a reply with the same numbers is new too)."""
-    cost = payload.get("cost")
-    api_ms = _number(cost.get("total_api_duration_ms")) if isinstance(cost, dict) else None
-    text = json.dumps([sorted(fresh.items()), api_ms])
+@dataclass(frozen=True)
+class Report:
+    """Short keys for what a status-line run reports: its usage windows, and its session's last reply (how long the
+    session has spent on API calls, which grows with every reply), when known."""
+
+    windows: str | None = None
+    reply: str | None = None
+
+    @classmethod
+    def of(cls, fresh: Windows, payload: Mapping[str, object]) -> Report:
+        cost = payload.get("cost")
+        api_ms = _number(cost.get("total_api_duration_ms")) if isinstance(cost, dict) else None
+        return cls(
+            windows=_hash(json.dumps(sorted(fresh.items()))) if fresh else None,
+            reply=_hash(json.dumps(api_ms)) if fresh and api_ms is not None else None,
+        )
+
+
+def _hash(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
@@ -847,12 +927,13 @@ def _change_session(session_id: str, change: Callable[[Session | None], Session 
             _write_json(sessions_fd, name, new.to_json())
 
 
-def _report_usage(session_id: str, fresh: Windows, key: str | None, project: str, now: float) -> Windows:
+def _report_usage(session_id: str, fresh: Windows, report: Report, project: str, now: float) -> Windows:
     """Mark the session seen and save its usage if it is news; return what usage.json holds afterwards.
 
-    Usage is news when this session hasn't reported it before (or, without a session, always). A session's status
-    line also re-runs on timers with the numbers of its last reply, which may be hours old by then: those runs
-    must not replace what a busier session has saved since.
+    A session's status line also re-runs on timers with the numbers of its last reply, which may be hours old by
+    then (less a window that has since reset): those runs must not replace what a busier session has saved since,
+    nor make old numbers look fresh. So usage.json changes only when the session reports windows it hasn't before
+    (or there is no session), and is stamped anew only when that changes it or a new reply came.
     """
     with _locked_folders() as (runtime_fd, sessions_fd):
         saved = usage_windows(_read_json(runtime_fd, usage_path().name))
@@ -860,11 +941,15 @@ def _report_usage(session_id: str, fresh: Windows, key: str | None, project: str
         name = session_file_name(session_id) if session_id else ""
         if name:
             old = Session.from_json(_read_json(sessions_fd, name))
-        if fresh and (old is None or old.usage_key != key):
-            saved = merge_usage(saved, fresh)
-            _write_json(runtime_fd, usage_path().name, usage_record(saved, now))
+        new_windows = report.windows is not None and (old is None or old.usage_key != report.windows)
+        new_reply = report.reply is not None and (old is None or old.reply_key != report.reply)
+        if new_windows or new_reply:
+            merged = merge_usage(saved, fresh)
+            if merged != saved or new_reply:
+                saved = merged
+                _write_json(runtime_fd, usage_path().name, usage_record(saved, now))
         if name:
-            new = after_statusline(old, project, now, key)
+            new = after_statusline(old, project, now, report)
             if new != old:
                 _write_json(sessions_fd, name, new.to_json())
         return saved
@@ -889,7 +974,7 @@ def run_hook(payload: Mapping[str, object], now: float) -> None:
         name=name,
         activity=activity,
         agent=_agent_key(session_id, _text(payload, "agent_id")),
-        call=_call_key(session_id, payload),
+        call=_call(session_id, payload),
         detail=_text(payload, "source") if name == "SessionStart" else _text(payload, "trigger"),
     )
     project = project_name(_text(payload, "cwd"))
@@ -904,16 +989,20 @@ def _agent_key(session_id: str, agent_id: str) -> str:
     return _secret_key(session_id, "agent", agent_id) if agent_id else ""
 
 
-def _call_key(session_id: str, payload: Mapping[str, object]) -> str | None:
-    """A key for the tool call an event is about: the agent, the tool and its input. PermissionRequest carries no
-    tool_use_id, so this is what ties a permission prompt to the tool's later events. None for other events."""
+def _call(session_id: str, payload: Mapping[str, object]) -> Call | None:
+    """The keys of the tool call an event is about (see Call); None for events that aren't about one."""
     if _text(payload, "hook_event_name") not in _TOOL_EVENTS:
         return None
     try:
         tool_input = json.dumps(payload.get("tool_input"), sort_keys=True, default=str)
     except (ValueError, RecursionError):
         tool_input = ""
-    return _secret_key(session_id, "call", _text(payload, "agent_id"), _text(payload, "tool_name"), tool_input)
+    agent, tool, use = _text(payload, "agent_id"), _text(payload, "tool_name"), _text(payload, "tool_use_id")
+    return Call(
+        tool=_secret_key(session_id, "tool", agent, tool),
+        input=_secret_key(session_id, "call", agent, tool, tool_input),
+        use=_secret_key(session_id, "use", use) if use else None,
+    )
 
 
 def _secret_key(session_id: str, *parts: str) -> str:
@@ -928,9 +1017,8 @@ def run_statusline(payload: Mapping[str, object], now: float) -> str:
     saved: Windows = {}
     try:
         session_id = _text(payload, "session_id")
-        key = usage_key(fresh, payload) if fresh else None
         project = project_name(_workspace(payload, "project_dir") or _text(payload, "cwd") or _workspace(payload))
-        saved = _report_usage(session_id, fresh, key, project, now)
+        saved = _report_usage(session_id, fresh, Report.of(fresh, payload), project, now)
     except Exception as exc:  # the line is printed whatever happens to the files
         warn(exc)
     if fresh:
