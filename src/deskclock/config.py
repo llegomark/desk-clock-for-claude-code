@@ -22,8 +22,10 @@ def state_dir() -> Path:
 class Config:
     clock: str  # http://<private IP>
     show_project: bool = True
-    uploads_per_hour: int = 60  # soft target: past it, only what is on screen and the alerts are refreshed
-    max_uploads_per_hour: int = 120  # hard cap: past it, only the alerts are sent
+    # Past the target, a new activity word waits; the numbers, the countdowns, the badge, YOUR TURN and the end of a
+    # screen that would mislead are still sent. Past the cap, only a new alert and an alert's end are sent.
+    uploads_per_hour: int = 60
+    max_uploads_per_hour: int = 120  # in the file, at least uploads_per_hour (by default the larger of it and 120)
 
 
 def load(path: Path | None = None) -> Config:
@@ -44,7 +46,7 @@ def load(path: Path | None = None) -> Config:
     if not isinstance(show_project, bool):
         raise ValueError(f"{path}: show_project must be true or false, not {show_project!r}")
     target = _count(raw, "uploads_per_hour", 60, path)
-    cap = _count(raw, "max_uploads_per_hour", 120, path)
+    cap = _count(raw, "max_uploads_per_hour", max(120, target), path)
     if cap < target:
         raise ValueError(f"{path}: max_uploads_per_hour ({cap}) must be at least uploads_per_hour ({target})")
     return Config(clock=clock, show_project=show_project, uploads_per_hour=target, max_uploads_per_hour=cap)

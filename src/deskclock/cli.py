@@ -181,7 +181,11 @@ def change_settings(path: Path, change: Any, yes: bool) -> bool:
     if not unchanged:
         print(f"{path} changed while you were reading the diff: left as it is now. Run this again.", file=sys.stderr)
         return False
-    _write_settings(path.resolve() if path.is_symlink() else path, new_text)
+    try:
+        _write_settings(path.resolve() if path.is_symlink() else path, new_text)
+    except OSError as error:
+        print(f"{path}: can't write it ({error}): left unchanged", file=sys.stderr)
+        return False
     print(f"updated {path}")
     return True
 
@@ -190,7 +194,7 @@ def _write_settings(target: Path, text: str) -> None:
     """Replace `target` atomically, keeping its mode (0600 for a new file), never readable by others meanwhile."""
     mode = target.stat().st_mode & 0o777 if target.exists() else 0o600
     target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = target.with_name(f".{target.name}.deskclock-{os.getpid()}.tmp")
+    tmp = target.with_name(f".{target.name}.deskclock-{os.getpid()}-{os.urandom(4).hex()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode & 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as file:
@@ -203,12 +207,22 @@ def _write_settings(target: Path, text: str) -> None:
 
 
 def unit_text() -> str:
-    """The systemd user unit shipped in the package, pointing at this install's `deskclock` and its state folder."""
+    """The systemd user unit shipped in the package, pointing at this install's `deskclock` and its state folder.
+
+    `%` is doubled, as systemd reads it as a specifier. A state folder with a space or a quote in its name isn't
+    named at all: StateDirectory= then has to do (it does on systemd 254 and later)."""
     from importlib.resources import files
 
-    exe = Path(sys.executable).parent / "deskclock"
-    text = (files("deskclock") / UNIT).read_text()
-    return text.replace("@DESKCLOCK@", shlex.quote(str(exe))).replace("@STATE@", str(state_dir()))
+    exe = shlex.quote(str(Path(sys.executable).parent / "deskclock")).replace("%", "%%")
+    state = str(state_dir())
+    lines = []
+    for line in (files("deskclock") / UNIT).read_text().splitlines(keepends=True):
+        if "@STATE@" in line:
+            if any(c.isspace() or c in "\"'\\" for c in state):
+                continue
+            line = line.replace("@STATE@", state.replace("%", "%%"))
+        lines.append(line.replace("@DESKCLOCK@", exe))
+    return "".join(lines)
 
 
 def unit_path() -> Path:
@@ -270,6 +284,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if service_active():
         systemctl("restart", UNIT)
         print("restarted the service, so it uses the new settings")
+        if args.start:
+            systemctl("enable", UNIT)
     elif args.start:
         systemctl("enable", "--now", UNIT)
     else:
@@ -278,8 +294,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
 
 def cmd_uninstall(args: argparse.Namespace) -> int:
-    """Stop the service (which gives the clock its own settings back), take our hooks out, remove the unit, and
-    remove our pictures from the clock."""
+    """Stop the service (which gives the clock its own settings back), take our hooks out, remove the unit, give the
+    clock its settings back if the service didn't, and remove our pictures from the clock."""
     from .clock import Clock, ClockError, remove_our_pictures
 
     systemctl("disable", "--now", UNIT, check=False)
@@ -287,12 +303,39 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     unit_path().unlink(missing_ok=True)
     systemctl("daemon-reload", check=False)
     try:
-        count = remove_our_pictures(Clock(load_config().clock))
+        config = load_config()
+    except (OSError, ValueError) as error:
+        print(f"no usable config ({error}): if the clock still shows our pictures, pick a theme on it", file=sys.stderr)
+        return 1
+    if not put_settings_back(config):
+        print("run `deskclock uninstall` again once the clock can be reached", file=sys.stderr)
+        return 1
+    try:
+        count = remove_our_pictures(Clock(config.clock))
         print(f"removed {count} of our pictures from the clock")
-    except (OSError, ValueError, ClockError) as error:
+    except (ValueError, ClockError) as error:
         print(f"our pictures are still on the clock ({error}); run `deskclock uninstall` again to remove them")
-    print("done: stopping the service gave the clock its own theme and settings back.")
     return 0 if removed_hooks else 1
+
+
+def put_settings_back(config: Config) -> bool:
+    """Give the clock the settings the service saved when it took the clock over, if they are still to be put back
+    (the service puts them back itself when it stops, if it can reach the clock). False when that failed."""
+    from .clock import Album, Clock, ClockError
+    from .service import Service
+
+    clock = Clock(config.clock)
+    service = Service(config, Album(clock), clock)
+    if service.saved_settings() is None:
+        print("the clock has its own theme and settings: none are waiting to be put back")
+        return True
+    try:
+        service.restore()
+    except (OSError, ClockError) as error:
+        print(f"couldn't give the clock its settings back: {error}", file=sys.stderr)
+        return False
+    print("gave the clock its own theme and settings back")
+    return True
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -307,24 +350,20 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_restore(args: argparse.Namespace) -> int:
-    """Give the clock its own settings back. A running service does that itself when it stops."""
-    from .clock import Album, Clock, ClockError
-    from .service import Service
-
+    """Give the clock its own settings back: stop the service (which does that itself as it stops), then put them
+    back here if it couldn't."""
     if service_active():
-        systemctl("stop", UNIT, check=False)
-        print(
-            f"stopped the service, which gave the clock its own settings back (start it: systemctl --user start {UNIT})"
-        )
-        return 0
+        stopped = systemctl("stop", UNIT, check=False)
+        if stopped.returncode != 0:
+            print(f"couldn't stop the service: {stopped.stderr.strip()}", file=sys.stderr)
+            return 1
+        print(f"stopped the service (start it again with: systemctl --user start {UNIT})")
     try:
         config = load_config()
-        clock = Clock(config.clock)
-        Service(config, Album(clock), clock).restore()
-    except (OSError, ValueError, ClockError) as error:
+    except (OSError, ValueError) as error:
         print(f"couldn't give the clock its settings back: {error}", file=sys.stderr)
         return 1
-    return 0
+    return 0 if put_settings_back(config) else 1
 
 
 def team_count(text: str) -> int:
@@ -406,7 +445,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         f"hooks: {len(have)} of {len(HOOK_EVENTS)} in {settings}; status line: {'ours' if status_ours else 'not ours'}"
     )
     ok = ok and len(have) == len(HOOK_EVENTS) and status_ours
-    commands = [status_command] + [str(h.get("command", "")) for e in have for x in hooks[e] for h in x["hooks"]]
+    commands = [status_command] + [
+        str(h.get("command", "")) for e in have for x in hooks[e] if ours(x) for h in x["hooks"] if _our_hook(h)
+    ]
     for python in sorted({_interpreter(c) for c in commands if MARK in c}):
         if not (Path(python).is_file() and os.access(python, os.X_OK)):
             ok = False
