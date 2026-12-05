@@ -22,8 +22,10 @@ Manila Bay sunset.
 
 <p align="center">
   <img src="docs/on-the-desk.webp" width="360" alt="The SmallTV-Ultra in an orange case under a monitor, showing NEEDS YOU with Clawd holding up a red sign, a +1 badge, and the 5-hour and weekly limits at 85% and 65%">
+  <img src="docs/three-at-work.webp" width="360" alt="The same clock showing 3 AT WORK: three small Clawds busy on the seawall at sunset, with the 5-hour and weekly limits at 29% and 5%">
 </p>
-<p align="center"><sub>The real clock under a monitor: a permission prompt is waiting, and one more session is waiting too (+1).</sub></p>
+<p align="center"><sub>The real clock under a monitor. Left: a permission prompt is waiting, and one more session is waiting too
+(+1). Right: three sessions at work.</sub></p>
 
 ## What Claude does, on the clock
 
