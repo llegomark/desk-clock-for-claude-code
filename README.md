@@ -20,6 +20,11 @@ A GeekMagic **SmallTV-Ultra** desk clock shows, at a glance:
 Clawd, Claude Code's mascot, redrawn here as original pixel art, acts out each activity on the seawall of an animated
 Manila Bay sunset.
 
+<p align="center">
+  <img src="docs/on-the-desk.webp" width="360" alt="The SmallTV-Ultra in an orange case under a monitor, showing NEEDS YOU with Clawd holding up a red sign, a +1 badge, and the 5-hour and weekly limits at 85% and 65%">
+</p>
+<p align="center"><sub>The real clock under a monitor: a permission prompt is waiting, and one more session is waiting too (+1).</sub></p>
+
 ## What Claude does, on the clock
 
 Each picture below is exactly what the program sends to the clock: 240 × 240 pixels, on a 10-second loop. The numbers
