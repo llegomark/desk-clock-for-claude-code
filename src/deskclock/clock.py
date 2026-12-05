@@ -25,13 +25,12 @@ import secrets
 import time
 from collections import deque
 from collections.abc import Callable, Mapping
-from typing import IO, Any, Final
+from typing import IO, Any, Final, TypedDict
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, quote, urlsplit
 from urllib.request import HTTPRedirectHandler, OpenerDirector, ProxyHandler, Request, build_opener
 
 PREFIX: Final = "dc-"
-"""Every file we write starts with this. Files without it belong to someone else and are never touched."""
 
 NAME_RE: Final = re.compile(r"[a-z0-9][a-z0-9._-]{0,40}")
 IMAGE_DIR: Final = "/image/"
@@ -93,6 +92,8 @@ def check_address(base_url: str) -> str:
 
 
 OUR_NAME: Final = re.compile(re.escape(PREFIX) + r"[0-9a-f]{12}\.gif")
+"""The only files we write or delete: dc-, the first 12 hex digits of the picture's SHA-256, .gif. Any other file
+belongs to someone else and is never touched."""
 
 
 def remove_our_pictures(clock: Clock) -> int:
@@ -113,8 +114,8 @@ def _check_name(name: str) -> None:
 
 def _check_ours(name: str) -> None:
     _check_name(name)
-    if not name.startswith(PREFIX):
-        raise ValueError(f"{name!r} isn't ours ({PREFIX}…): never written or deleted")
+    if not OUR_NAME.fullmatch(name):
+        raise ValueError(f"{name!r} isn't ours ({PREFIX}<12 hex digits>.gif): never written or deleted")
 
 
 def _image_path(name: str) -> str:
@@ -125,6 +126,29 @@ def _count(value: object, what: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"{what} must be a whole number ≥ 0, not {value!r}")
     return value
+
+
+class Settings(TypedDict):
+    """The clock's own theme and album settings, as the service saves them while it drives the clock."""
+
+    theme: int | None  # None: the clock didn't say (a brand-new clock has no /app.json)
+    i_i: int
+    autoplay: int
+
+
+def checked_settings(saved: object) -> Settings:
+    """Settings as Clock.settings() gives them and Clock.restore() takes them; ValueError says what is wrong."""
+    if not isinstance(saved, dict):
+        raise ValueError(f"not a JSON object: {type(saved).__name__}")
+    theme = saved.get("theme")
+    autoplay = _count(saved.get("autoplay"), "autoplay")
+    if autoplay > 1:
+        raise ValueError(f"autoplay must be 0 or 1, not {autoplay}")
+    return {
+        "theme": None if theme is None else _count(theme, "theme"),
+        "i_i": _count(saved.get("i_i"), "i_i"),
+        "autoplay": autoplay,
+    }
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -213,7 +237,7 @@ class Clock:
             raise ClockError(f"{problem}; deleted the damaged copy")
 
     def show(self, name: str) -> None:
-        """Play /image/<name> (the photo album theme must be on: see take_over)."""
+        """Play /image/<name> (the photo album theme must be on: see select_album)."""
         _check_name(name)
         self._request("/set?img=" + _image_path(name))
 
@@ -224,7 +248,7 @@ class Clock:
 
     # The clock's own settings --------------------------------------------------------------------------------------
 
-    def settings(self) -> dict[str, int | None]:
+    def settings(self) -> Settings:
         """The theme and album settings, as restore() takes them; the theme is None when the clock doesn't say (a
         brand-new clock has no /app.json)."""
         try:
@@ -242,24 +266,12 @@ class Clock:
         if current.get("theme") != PHOTO_ALBUM_THEME:
             self._set_theme(PHOTO_ALBUM_THEME)
 
-    def take_over(self) -> dict[str, int | None]:
-        """settings(), then select_album(). Returns the settings as they were, for restore()."""
-        current = self.settings()
-        self.select_album(current)
-        return current
-
-    def restore(self, saved: Mapping[str, object]) -> None:
-        """Put back what take_over() saved: the album settings, then the theme (unless it was unknown)."""
-        theme = saved.get("theme")
-        i_i = _count(saved.get("i_i"), "i_i")
-        autoplay = _count(saved.get("autoplay"), "autoplay")
-        if autoplay > 1:
-            raise ValueError(f"autoplay must be 0 or 1, not {autoplay}")
-        if theme is not None:
-            theme = _count(theme, "theme")
-        self._set_album(i_i, autoplay)
-        if theme is not None:
-            self._set_theme(theme)
+    def restore(self, saved: object) -> None:
+        """Put back what settings() gave: the album settings, then the theme (unless it was unknown)."""
+        settings = checked_settings(saved)
+        self._set_album(settings["i_i"], settings["autoplay"])
+        if settings["theme"] is not None:
+            self._set_theme(settings["theme"])
 
     def _set_album(self, i_i: int, autoplay: int) -> None:
         self._request(f"/set?i_i={i_i}&autoplay={autoplay}")
@@ -334,18 +346,14 @@ class Album:
     def __init__(
         self,
         clock: Clock,
-        prefix: str = PREFIX,
         max_files: int = 14,
         max_bytes: int = 1_000_000,
         keep_free: int = 150_000,
         now: Callable[[], float] = time.monotonic,
     ) -> None:
-        if not prefix.startswith(PREFIX) or not NAME_RE.fullmatch(prefix + "0" * 12 + ".gif"):
-            raise ValueError(f"prefix must start with {PREFIX!r} and leave room for the hash: {prefix!r}")
         if max_files < 1 or max_bytes < 1 or keep_free < 0:
             raise ValueError("max_files and max_bytes must be at least 1, keep_free at least 0")
         self.clock = clock
-        self.prefix = prefix
         self.max_files = max_files
         self.max_bytes = max_bytes
         self.keep_free = keep_free
@@ -364,10 +372,9 @@ class Album:
         self._tick = 0
         self._uploads: deque[float] = deque()
         self._uploads_total = 0
-        self._ours = re.compile(re.escape(prefix) + r"[0-9a-f]{12}\.gif")
 
     def name_for(self, data: bytes) -> str:
-        return f"{self.prefix}{hashlib.sha256(data).hexdigest()[:12]}.gif"
+        return f"{PREFIX}{hashlib.sha256(data).hexdigest()[:12]}.gif"
 
     def on_clock(self, data: bytes) -> str | None:
         """The name of `data` on the clock, as far as we know without asking it; else None."""
@@ -418,7 +425,7 @@ class Album:
 
     def show(self, name: str) -> None:
         """Play one of our pictures that is on the clock."""
-        if not self._ours.fullmatch(name):
+        if not OUR_NAME.fullmatch(name):
             raise ValueError(f"{name!r} isn't one of our pictures")
         _check_name(name)
         try:
@@ -479,7 +486,7 @@ class Album:
             raise ClockFull(f"{name} ({size} bytes) is bigger than the whole cache ({self.max_bytes} bytes)")
         damaged = name in files  # listed, but not with these bytes
         ours = sorted(
-            (f for f in files if f != name and self._ours.fullmatch(f)), key=lambda f: (self._used.get(f, 0), f)
+            (f for f in files if f != name and OUR_NAME.fullmatch(f)), key=lambda f: (self._used.get(f, 0), f)
         )
         count = len(ours)
         used = sum(self._size(f) for f in ours)

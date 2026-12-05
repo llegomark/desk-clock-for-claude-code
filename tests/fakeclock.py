@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 
 MODEL = {"m": "SmallTV-Ultra", "v": "Ultra-V9.0.54"}
 IMAGE_DIR = "/image/"
-OURS = re.compile(r"dc-[a-z0-9._-]*[0-9a-f]{12}\.gif")  # dc-, then the 12-hex hash
+OURS = re.compile(r"dc-[0-9a-f]{12}\.gif")  # the only names deskclock may write or delete
 REDIRECT_TARGET = "/redirected"
 
 

@@ -173,51 +173,56 @@ def test_list_images(fake: FakeClock, clock: Clock) -> None:
 
 # Writing to the clock ---------------------------------------------------------------------------------------------
 
+OURS = "dc-0123456789ab.gif"  # dc-, the first 12 hex digits of the picture's SHA-256, .gif
+
 
 def test_upload_stores_exact_bytes_and_checks_the_listed_size(fake: FakeClock, clock: Clock) -> None:
     data = pic("a", 5_000)
-    clock.upload("dc-a.gif", data)
-    assert fake.files == {"dc-a.gif": data}
+    clock.upload(OURS, data)
+    assert fake.files == {OURS: data}
     assert fake.log == [UPLOAD]  # the clock's answer to an upload is its file list: no read-back needed
 
 
 def test_upload_lists_again_when_the_answer_holds_no_list(fake: FakeClock, clock: Clock) -> None:
     fake.answer_uploads_with(b"OK")
-    clock.upload("dc-a.gif", pic("a", 5_000))
+    clock.upload(OURS, pic("a", 5_000))
     assert fake.log == [UPLOAD, LIST]
 
 
 def test_upload_short_copy_is_deleted_and_raises(fake: FakeClock, clock: Clock) -> None:
     fake.truncate_next_upload(1_000)
     with pytest.raises(ClockError):
-        clock.upload("dc-a.gif", pic("a", 5_000))
-    assert "dc-a.gif" not in fake.files
-    assert fake.log == [UPLOAD, "GET /delete?file=%2Fimage%2Fdc-a.gif"]
+        clock.upload(OURS, pic("a", 5_000))
+    assert OURS not in fake.files
+    assert fake.log == [UPLOAD, f"GET /delete?file=%2Fimage%2F{OURS}"]
 
 
 def test_upload_answered_with_a_redirect_is_checked_not_followed(fake: FakeClock, clock: Clock) -> None:
     data = pic("a")
     fake.redirect_next()
-    clock.upload("dc-a.gif", data)
-    assert fake.files == {"dc-a.gif": data}
+    clock.upload(OURS, data)
+    assert fake.files == {OURS: data}
     assert f"GET {REDIRECT_TARGET}" not in fake.log
 
 
 def test_show(fake: FakeClock, clock: Clock) -> None:
-    fake.files["dc-a.gif"] = pic("a")
-    clock.show("dc-a.gif")
-    assert fake.img == "/image/dc-a.gif"
-    assert fake.log == ["GET /set?img=%2Fimage%2Fdc-a.gif"]
+    fake.files[OURS] = pic("a")
+    clock.show(OURS)
+    assert fake.img == f"/image/{OURS}"
+    assert fake.log == [f"GET /set?img=%2Fimage%2F{OURS}"]
 
 
 def test_delete(fake: FakeClock, clock: Clock) -> None:
-    fake.files["dc-a.gif"] = pic("a")
-    clock.delete("dc-a.gif")
+    fake.files[OURS] = pic("a")
+    clock.delete(OURS)
     assert fake.files == {}
-    assert fake.log == ["GET /delete?file=%2Fimage%2Fdc-a.gif"]
+    assert fake.log == [f"GET /delete?file=%2Fimage%2F{OURS}"]
 
 
-@pytest.mark.parametrize("name", [OWNER_PHOTO, "photo.gif", "dca.gif"])
+@pytest.mark.parametrize(
+    "name",
+    [OWNER_PHOTO, "photo.gif", "dca.gif", "dc-a.gif", "dc-cat.gif", "dc-0123456789abc.gif", "dc-x-0123456789ab.gif"],
+)
 def test_never_writes_or_deletes_files_that_arent_ours(fake: FakeClock, clock: Clock, name: str) -> None:
     fake.files[name] = pic("owner")
     with pytest.raises(ValueError):
@@ -255,20 +260,27 @@ def test_bad_names_are_refused_before_any_request(fake: FakeClock, clock: Clock,
 
 def test_take_over_saves_then_selects_the_album() -> None:
     with FakeClock(theme=1, autoplay=1, i_i=5) as fake:
-        assert connect(fake).take_over() == {"theme": 1, "i_i": 5, "autoplay": 1}
+        clock = connect(fake)
+        current = clock.settings()
+        clock.select_album(current)
+        assert current == {"theme": 1, "i_i": 5, "autoplay": 1}
         assert (fake.theme, fake.autoplay, fake.i_i) == (3, 0, 5)
         assert fake.log == ["GET /app.json", "GET /album.json", "GET /set?i_i=5&autoplay=0", "GET /set?theme=3"]
 
 
 def test_take_over_a_new_clock_without_app_json() -> None:
     with FakeClock(theme=None) as fake:
-        assert connect(fake).take_over()["theme"] is None
+        clock = connect(fake)
+        current = clock.settings()
+        clock.select_album(current)
+        assert current["theme"] is None
         assert fake.theme == 3
 
 
 def test_take_over_sends_nothing_it_needn_t() -> None:
     with FakeClock(theme=3, autoplay=0) as fake:
-        connect(fake).take_over()
+        clock = connect(fake)
+        clock.select_album(clock.settings())
         assert fake.log == ["GET /app.json", "GET /album.json"]
 
 
@@ -311,7 +323,7 @@ def test_http_error_raises_clock_error(fake: FakeClock, clock: Clock) -> None:
         clock.space()
 
 
-@pytest.mark.parametrize("call", ["model", "space", "take_over"])
+@pytest.mark.parametrize("call", ["model", "space", "settings"])
 def test_bad_json_raises_clock_error(fake: FakeClock, clock: Clock, call: str) -> None:
     fake.garble_next()
     with pytest.raises(ClockError):
@@ -369,7 +381,8 @@ def test_last_guard_refuses_any_clear_request(fake: FakeClock, clock: Clock, pat
 def test_clear_image_is_never_sent(fake: FakeClock, ticker: Ticker) -> None:
     fake.files[OWNER_PHOTO] = b"x" * 21_504
     clock = connect(fake)
-    saved = clock.take_over()
+    saved = clock.settings()
+    clock.select_album(saved)
     album = Album(clock, max_files=2, now=ticker)
     for tag in "abcd":
         album.show(album.ensure(pic(tag)))
@@ -395,12 +408,6 @@ def test_clear_image_is_never_sent(fake: FakeClock, ticker: Ticker) -> None:
 def test_name_for(fake: FakeClock, clock: Clock) -> None:
     assert Album(clock).name_for(b"hello") == "dc-2cf24dba5fb0.gif"
     assert fake.log == []
-
-
-@pytest.mark.parametrize("prefix", ["tv-", "", "dc-" + "x" * 30])
-def test_album_prefix_must_be_ours(clock: Clock, prefix: str) -> None:
-    with pytest.raises(ValueError):
-        Album(clock, prefix=prefix)
 
 
 def test_ensure_uploads_a_new_picture(fake: FakeClock, clock: Clock, ticker: Ticker) -> None:
@@ -746,7 +753,9 @@ def test_keep_marks_a_picture_used_so_it_is_not_evicted_next(fake: FakeClock, cl
     assert named(alert) in fake.files and named(c) not in fake.files
 
 
-@pytest.mark.parametrize("theirs", ["dc-cat.gif", "dc-Holiday.GIF", "dc-0123456789ab.png", "dc-0123456789abc.gif"])
+@pytest.mark.parametrize(
+    "theirs", ["dc-cat.gif", "dc-Holiday.GIF", "dc-0123456789ab.png", "dc-0123456789abc.gif", "dc-x-0123456789ab.gif"]
+)
 def test_a_file_named_like_ours_that_isnt_ours_is_never_touched(theirs: str, ticker: Ticker) -> None:
     with FakeClock(files={theirs: b"x" * 5_000}) as fake:
         album = Album(connect(fake), max_files=2, now=ticker)

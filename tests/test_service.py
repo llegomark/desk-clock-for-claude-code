@@ -314,20 +314,41 @@ def test_take_over_saves_the_original_only_once(tmp_path: Path) -> None:
 # The countdown, and pictures with older ones.
 
 
-def test_a_picture_with_another_countdown_is_not_close_enough() -> None:
-    assert not close_enough(screen(left="2H"), screen(left="1H"))
+def test_a_picture_with_an_older_countdown_stands_in_then_is_refreshed(tmp_path: Path) -> None:
+    service, album = make(tmp_path)
+    service.apply(screen(left="2H"), 0)
+    service.apply(screen(left="1H"), 1)
+    assert service.shown == screen(left="2H") and len(album.uploads) == 1
+    service.apply(screen(left="1H"), REFRESH_AFTER + 0.1)
+    assert service.shown == screen(left="1H")
 
 
 def test_past_the_target_a_new_countdown_still_gets_to_the_clock(tmp_path: Path) -> None:
     service, _ = make(tmp_path, per_hour=2, cap=10)
     service.apply(screen(model.RUNNING), 0)
     service.apply(screen(model.READING), 1)  # the target is reached
-    service.apply(screen(model.RUNNING, left="1H"), 2)
+    service.apply(screen(model.RUNNING, left="1H"), 2)  # RUNNING at 2H stands in for now
+    service.apply(screen(model.RUNNING, left="1H"), 2 + REFRESH_AFTER)
     assert service.shown == screen(model.RUNNING, left="1H")
 
 
-def test_the_last_hour_before_a_reset_costs_a_few_uploads_not_one_a_minute(tmp_path: Path) -> None:
-    """With the real Album against the fake clock: nothing is happening, and the 5-hour window runs out."""
+def test_past_the_cap_a_picture_with_an_older_countdown_still_stands_in(tmp_path: Path) -> None:
+    service, _ = make(tmp_path, per_hour=2, cap=2)
+    service.apply(screen(model.YOUR_TURN), 0)
+    service.apply(screen(model.RUNNING), 1)  # the cap is reached
+    service.apply(screen(model.YOUR_TURN, left="1H"), 2)  # Claude is done: YOUR TURN at 2H is on the clock
+    assert service.shown == screen(model.YOUR_TURN)
+
+
+@pytest.mark.parametrize(
+    ("activity", "project", "show_project"),
+    [(model.RESTING, "", True), (model.RESTING, "", False), (model.YOUR_TURN, "p", True)],
+)
+def test_the_last_hour_before_a_reset_costs_a_few_uploads_not_one_a_minute(
+    tmp_path: Path, activity: str, project: str, show_project: bool
+) -> None:
+    """With the real Album against the fake clock: nothing is happening, and the 5-hour window runs out. Each step
+    of the countdown costs one upload; the alerts are prepared once, not again for each step."""
     from fakeclock import FakeClock
 
     from deskclock.clock import Album, Clock
@@ -338,7 +359,7 @@ def test_the_last_hour_before_a_reset_costs_a_few_uploads_not_one_a_minute(tmp_p
         ticker = [0.0]
         album = Album(clock, now=lambda: ticker[0])
         service = Service(
-            Config(fake.url),
+            Config(fake.url, show_project=show_project),
             album,
             clock,
             runtime=tmp_path,
@@ -350,9 +371,9 @@ def test_the_last_hour_before_a_reset_costs_a_few_uploads_not_one_a_minute(tmp_p
         for second in range(0, 3600, 20):
             ticker[0] = float(second)
             left = model.coarse_left(resets_at - second)
-            service.apply(model.Screen(model.RESTING, "", 0, model.Row(43, left), model.Row(15, "5D")), ticker[0])
+            service.apply(model.Screen(activity, project, 0, model.Row(43, left), model.Row(15, "5D")), ticker[0])
             service.prewarm(service.shown or screen())
-        assert album.uploads_total <= 8
+        assert album.uploads_total <= 12
 
 
 @pytest.mark.parametrize(
@@ -398,15 +419,46 @@ def test_over_budget_another_projects_picture_never_stands_in(tmp_path: Path) ->
     assert service.shown == screen(model.EDITING, project="blog")
 
 
-def test_past_the_cap_an_alert_up_is_not_sent_again_for_new_numbers(tmp_path: Path) -> None:
+@pytest.mark.parametrize("changed", [{"five": 44}, {"five": 47}, {"left": "1H"}])
+def test_past_the_cap_an_alert_up_is_not_sent_again(tmp_path: Path, changed: dict[str, object]) -> None:
     service, album = make(tmp_path, per_hour=1, cap=2)
     service.apply(screen(model.READING), 0)
     service.apply(screen(model.NEEDS_YOU), 1)  # alerts are always sent: the cap is reached
-    service.apply(screen(model.NEEDS_YOU, five=44), 1 + REFRESH_AFTER + 1)
+    for now in (2, 2 + REFRESH_AFTER):
+        service.apply(screen(model.NEEDS_YOU, **changed), now)  # type: ignore[arg-type]
     assert len(album.uploads) == 2 and service.shown == screen(model.NEEDS_YOU)
 
 
+def test_past_the_cap_an_alert_in_another_project_is_sent(tmp_path: Path) -> None:
+    service, _ = make(tmp_path, per_hour=1, cap=2)
+    service.apply(screen(model.READING), 0)
+    service.apply(screen(model.NEEDS_YOU, project="site"), 1)  # the cap is reached
+    service.apply(screen(model.NEEDS_YOU, project="blog"), 2)
+    assert service.shown == screen(model.NEEDS_YOU, project="blog")
+
+
+def test_past_the_target_an_error_in_another_project_gets_its_own_picture(tmp_path: Path) -> None:
+    service, _ = make(tmp_path, per_hour=2, cap=10)
+    service.apply(screen(model.READING, project="site"), 0)
+    service.apply(screen(model.ERROR, project="site"), 1)  # the target is reached
+    service.apply(screen(model.ERROR, project="blog"), 2)
+    assert service.shown == screen(model.ERROR, project="blog")
+
+
 # Failures and time going back.
+
+
+def test_past_the_cap_an_answered_alert_comes_down_after_a_failed_try(tmp_path: Path) -> None:
+    service, album = make(tmp_path, per_hour=1, cap=1)
+    service.apply(screen(model.NEEDS_YOU), 0)  # the cap is reached
+    album.fail = True
+    times = iter([10.0, 20.0])
+    service.now = lambda: next(times)
+    service.desired = lambda now: screen(model.READING)  # type: ignore[method-assign]
+    service.step()  # answered, but the clock doesn't answer
+    album.fail = False
+    service.step()
+    assert service.shown == screen(model.READING)
 
 
 def test_a_switch_whose_answer_was_lost_is_made_again(tmp_path: Path) -> None:
@@ -520,10 +572,43 @@ def test_after_putting_the_settings_back_the_next_take_over_saves_them_afresh(tm
         assert json.loads(service.original_path.read_text())["theme"] == 7
 
 
-def test_damaged_saved_settings_are_reported_not_a_crash(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+DAMAGED = ["", "{", "[]", json.dumps({"theme": "x", "i_i": -1, "autoplay": 9})]
+
+
+@pytest.mark.parametrize("text", DAMAGED)
+def test_damaged_saved_settings_are_reported_and_forgotten(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, text: str
+) -> None:
     service, _ = make(tmp_path)
-    (tmp_path / "original.json").write_text(json.dumps({"theme": "x", "i_i": -1, "autoplay": 9}))
+    (tmp_path / "original.json").write_text(text)
     service.clock = __import__("deskclock.clock", fromlist=["Clock"]).Clock("http://127.0.0.1:9", allow_loopback=True)
     with caplog.at_level(logging.WARNING, logger="deskclock"):
         service.restore()
     assert "damaged" in caplog.text
+    assert not (tmp_path / "original.json").exists()
+
+
+@pytest.mark.parametrize("text", DAMAGED)
+def test_the_take_over_replaces_damaged_saved_settings(tmp_path: Path, text: str) -> None:
+    service, _ = make(tmp_path)
+    (tmp_path / "original.json").write_text(text)
+    service.taken_over = False
+    service.clock.current = {"theme": 6, "i_i": 5, "autoplay": 1}  # type: ignore[attr-defined]
+    service.take_over()
+    assert json.loads((tmp_path / "original.json").read_text()) == {"theme": 6, "i_i": 5, "autoplay": 1}
+
+
+def test_saving_the_settings_cut_short_leaves_no_half_written_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, _ = make(tmp_path)
+    (tmp_path / "original.json").unlink()
+    service.taken_over = False
+
+    def power_cut(fd: int) -> None:
+        raise OSError("power cut")
+
+    monkeypatch.setattr("deskclock.service.os.fsync", power_cut)
+    with pytest.raises(OSError, match="power cut"):
+        service.take_over()
+    assert sorted(p.name for p in tmp_path.iterdir()) == []
