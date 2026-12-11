@@ -127,6 +127,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for name, sub in (("XDG_CONFIG_HOME", "config"), ("XDG_STATE_HOME", "state"), ("CLAUDE_CONFIG_DIR", "claude")):
         monkeypatch.setenv(name, str(tmp_path / sub))
     monkeypatch.setattr(cli, "systemctl", Systemctl())
+    monkeypatch.setattr(cli, "is_macos", lambda: False)
     monkeypatch.setattr(Clock, "model", lambda self: ("SmallTV-Ultra", "V9.0.54"))
     return tmp_path
 
@@ -471,3 +472,78 @@ def test_without_xdg_runtime_dir_the_users_run_folder_is_used(tmp_path: Path, mo
     (run_user / str(os.getuid())).mkdir(parents=True)
     monkeypatch.setattr(model, "RUN_USER", run_user)
     assert model.runtime_dir() == run_user / str(os.getuid()) / "deskclock"
+
+
+# macOS: a LaunchAgent, run with launchctl.
+
+
+class Launchctl:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, ...]] = []
+        self.running = False
+
+    def __call__(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        self.calls.append(args)
+        out = "state = running\n" if args[0] == "print" and self.running else ""
+        code = 1 if args[0] == "print" and not self.running else 0
+        return subprocess.CompletedProcess(["launchctl", *args], code, out, "")
+
+
+@pytest.fixture
+def mac(home: Path, monkeypatch: pytest.MonkeyPatch) -> Launchctl:
+    fake = Launchctl()
+    monkeypatch.setattr(cli, "is_macos", lambda: True)
+    monkeypatch.setattr(cli, "launchctl", fake)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home / "me"))
+    return fake
+
+
+def test_the_agent_runs_this_install_at_login() -> None:
+    import plistlib
+
+    agent = plistlib.loads(cli.agent_text())
+    assert agent["Label"] == cli.LABEL and agent["RunAtLoad"] is True
+    assert agent["ProgramArguments"][1:] == ["run"] and agent["ProgramArguments"][0].endswith("deskclock")
+
+
+def test_mac_setup_installs_the_agent_but_leaves_it_off_until_started(home: Path, mac: Launchctl) -> None:
+    assert cli.main(["setup", "--clock", "http://10.254.254.17", "--yes"]) == 0
+    assert cli.agent_path().is_file() and cli.agent_path().parent.name == "LaunchAgents"
+    assert ("disable", cli.launch_target()) in mac.calls
+    assert not any(call[0] == "bootstrap" for call in mac.calls)
+
+
+def test_mac_setup_start_enables_and_loads_the_agent(home: Path, mac: Launchctl) -> None:
+    assert cli.main(["setup", "--clock", "http://10.254.254.17", "--yes", "--start"]) == 0
+    assert ("enable", cli.launch_target()) in mac.calls
+    assert ("bootstrap", cli.launch_domain(), str(cli.agent_path())) in mac.calls
+
+
+def test_mac_setup_restarts_a_running_agent(home: Path, mac: Launchctl) -> None:
+    mac.running = True
+    assert cli.main(["setup", "--clock", "http://10.254.254.17", "--yes"]) == 0
+    assert ("kickstart", "-k", cli.launch_target()) in mac.calls
+
+
+def test_mac_uninstall_unloads_the_agent_and_removes_its_files(
+    home: Path, mac: Launchctl, clock_settings: list[object]
+) -> None:
+    assert cli.main(["setup", "--yes"]) == 0
+    cli.log_path().write_text("log")
+    assert cli.main(["uninstall", "--yes"]) == 0
+    assert ("bootout", cli.launch_target()) in mac.calls
+    assert not cli.agent_path().exists() and not cli.log_path().exists()
+    assert mac.calls[-1][0] != "bootstrap" and not any(call[0] == "bootstrap" for call in mac.calls)
+
+
+def test_mac_doctor_names_a_missing_agent(home: Path, mac: Launchctl, capsys: pytest.CaptureFixture[str]) -> None:
+    config_module.write(config_module.Config("http://10.254.254.17"))
+    assert cli.main(["doctor"]) == 1
+    out = capsys.readouterr().out
+    assert "service: not installed" in out and "run `deskclock setup` again" in out
+
+
+def test_mac_restore_stops_the_agent(home: Path, mac: Launchctl, clock_settings: list[object]) -> None:
+    mac.running = True
+    assert cli.main(["restore"]) == 0
+    assert ("bootout", cli.launch_target()) in mac.calls

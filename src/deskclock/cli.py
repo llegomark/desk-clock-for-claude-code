@@ -6,6 +6,7 @@ import argparse
 import difflib
 import json
 import os
+import plistlib
 import shlex
 import shutil
 import subprocess
@@ -38,12 +39,32 @@ HOOK_EVENTS = (
 MATCHED = {"PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Notification"}
 MARK = "-m deskclock.report"  # how our entries are recognised in settings.json
 UNIT = "deskclock.service"
+LABEL = "local.deskclock"  # the launchd job's name on macOS
 
 
 def systemctl(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     """`systemctl --user <args>`, by absolute path, with fixed arguments only."""
     exe = shutil.which("systemctl") or "/usr/bin/systemctl"
     return subprocess.run([exe, "--user", *args], check=check, capture_output=True, text=True)  # noqa: S603
+
+
+def is_macos() -> bool:
+    """macOS runs the service as a launchd LaunchAgent; everything else as a systemd user unit."""
+    return sys.platform == "darwin"
+
+
+def launchctl(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    """`launchctl <args>`, by absolute path, with fixed arguments only."""
+    exe = shutil.which("launchctl") or "/bin/launchctl"
+    return subprocess.run([exe, *args], check=check, capture_output=True, text=True)  # noqa: S603
+
+
+def launch_domain() -> str:
+    return f"gui/{os.getuid()}"
+
+
+def launch_target() -> str:
+    return f"{launch_domain()}/{LABEL}"
 
 
 def reporter_command(mode: str) -> str:
@@ -229,17 +250,112 @@ def unit_path() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user" / UNIT
 
 
+def agent_path() -> Path:
+    return Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+
+
+def log_path() -> Path:
+    return state_dir() / "deskclock.log"
+
+
+def agent_text() -> bytes:
+    """The LaunchAgent property list: runs `deskclock run` at login and again if it fails, logging to the state folder.
+
+    launchd can't leave out one exit status, so a bad config (exit 2) is retried too, no more than every 30 seconds."""
+    exe = str(Path(sys.executable).parent / "deskclock")
+    agent = {
+        "Label": LABEL,
+        "ProgramArguments": [exe, "run"],
+        "RunAtLoad": True,
+        "KeepAlive": {"SuccessfulExit": False},
+        "ThrottleInterval": 30,
+        "ProcessType": "Background",
+        "StandardOutPath": str(log_path()),
+        "StandardErrorPath": str(log_path()),
+    }
+    return plistlib.dumps(agent)
+
+
+def installed_path() -> Path:
+    """Where this platform keeps the service definition."""
+    return agent_path() if is_macos() else unit_path()
+
+
 def install_unit() -> None:
-    target = unit_path()
+    target = installed_path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    state_dir().mkdir(parents=True, exist_ok=True, mode=0o700)  # the unit lets the service write only there
-    target.write_text(unit_text())
-    systemctl("daemon-reload")
+    state_dir().mkdir(parents=True, exist_ok=True, mode=0o700)  # the service writes only there
+    if is_macos():
+        target.write_bytes(agent_text())
+    else:
+        target.write_text(unit_text())
+        systemctl("daemon-reload")
     print(f"installed {target}")
 
 
 def service_active() -> bool:
+    if is_macos():
+        shown = launchctl("print", launch_target(), check=False)
+        return shown.returncode == 0 and "state = running" in shown.stdout
     return systemctl("is-active", UNIT, check=False).stdout.strip() == "active"
+
+
+def service_state() -> str:
+    """What `deskclock doctor` reports: "active" when the service runs."""
+    if is_macos():
+        if service_active():
+            return "active"
+        return "not running" if agent_path().exists() else "not installed"
+    return systemctl("is-active", UNIT, check=False).stdout.strip()
+
+
+def service_restart() -> None:
+    if is_macos():
+        launchctl("kickstart", "-k", launch_target())
+    else:
+        systemctl("restart", UNIT)
+
+
+def service_enable(now: bool) -> None:
+    """Start the service at every login, and now too if `now`."""
+    if is_macos():
+        launchctl("enable", launch_target())
+        if now and not service_active():
+            launchctl("bootstrap", launch_domain(), str(agent_path()))
+    else:
+        systemctl("enable", *(["--now"] if now else []), UNIT)
+
+
+def service_stop() -> subprocess.CompletedProcess[str]:
+    """Stop the service (SIGTERM, which gives the clock its settings back)."""
+    if is_macos():
+        return launchctl("bootout", launch_target(), check=False)
+    return systemctl("stop", UNIT, check=False)
+
+
+def start_hint() -> str:
+    if is_macos():
+        return f"launchctl enable {launch_target()} && launchctl bootstrap {launch_domain()} {agent_path()}"
+    return f"systemctl --user enable --now {UNIT}"
+
+
+def restart_hint() -> str:
+    if is_macos():
+        return f"launchctl bootstrap {launch_domain()} {agent_path()}"
+    return f"systemctl --user start {UNIT}"
+
+
+def remove_service() -> None:
+    """Stop the service, keep it from starting again, and remove what setup installed for it."""
+    if is_macos():
+        launchctl("bootout", launch_target(), check=False)
+        agent_path().unlink(missing_ok=True)
+        log_path().unlink(missing_ok=True)
+        launchctl("enable", launch_target(), check=False)  # forget a "disabled" mark left by setup
+    else:
+        systemctl("disable", "--now", UNIT, check=False)
+        unit_path().unlink(missing_ok=True)
+        systemctl("daemon-reload", check=False)
 
 
 def _existing_config() -> Config | None:
@@ -282,14 +398,16 @@ def cmd_setup(args: argparse.Namespace) -> int:
     print(f"wrote {write_config(config)}")
     install_unit()
     if service_active():
-        systemctl("restart", UNIT)
+        service_restart()
         print("restarted the service, so it uses the new settings")
         if args.start:
-            systemctl("enable", UNIT)
+            service_enable(now=False)
     elif args.start:
-        systemctl("enable", "--now", UNIT)
+        service_enable(now=True)
     else:
-        print(f"start it with: systemctl --user enable --now {UNIT}")
+        if is_macos():  # a LaunchAgent starts at the next login by itself: keep it off until asked for
+            launchctl("disable", launch_target(), check=False)
+        print(f"start it with: {start_hint()}")
     return 0
 
 
@@ -298,10 +416,13 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     clock its settings back if the service didn't, and remove our pictures from the clock."""
     from .clock import Clock, ClockError, remove_our_pictures
 
-    systemctl("disable", "--now", UNIT, check=False)
+    # Stop the service first (it gives the clock its settings back as it stops), then the hooks, then the files.
+    if is_macos():
+        launchctl("bootout", launch_target(), check=False)
+    else:
+        systemctl("disable", "--now", UNIT, check=False)
     removed_hooks = change_settings(claude_settings_path(args.claude_dir), without_hooks, args.yes)
-    unit_path().unlink(missing_ok=True)
-    systemctl("daemon-reload", check=False)
+    remove_service()
     try:
         config = load_config()
     except (OSError, ValueError) as error:
@@ -353,11 +474,11 @@ def cmd_restore(args: argparse.Namespace) -> int:
     """Give the clock its own settings back: stop the service (which does that itself as it stops), then put them
     back here if it couldn't."""
     if service_active():
-        stopped = systemctl("stop", UNIT, check=False)
+        stopped = service_stop()
         if stopped.returncode != 0:
             print(f"couldn't stop the service: {stopped.stderr.strip()}", file=sys.stderr)
             return 1
-        print(f"stopped the service (start it again with: systemctl --user start {UNIT})")
+        print(f"stopped the service (start it again with: {restart_hint()})")
     try:
         config = load_config()
     except (OSError, ValueError) as error:
@@ -456,8 +577,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     sessions = list((runtime / "sessions").glob("*.json")) if (runtime / "sessions").is_dir() else []
     usage = "known" if model.usage_path().exists() else "not yet"
     print(f"runtime: {runtime} ({len(sessions)} session file(s); usage {usage})")
-    active = systemctl("is-active", UNIT, check=False).stdout.strip()
+    active = service_state()
     print(f"service: {active}")
+    if is_macos() and not agent_path().exists():
+        print(f"service: {agent_path()} is missing: run `deskclock setup` again")
     return 0 if ok and active == "active" else 1
 
 
@@ -472,7 +595,7 @@ def _interpreter(command: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="deskclock", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("run", help="run the clock service (systemd starts this)").set_defaults(func=cmd_run)
+    sub.add_parser("run", help="run the clock service (systemd or launchd starts this)").set_defaults(func=cmd_run)
     setup = sub.add_parser("setup", help="write the config, install the service and add the Claude Code hooks")
     setup.add_argument("--clock", help="the clock's address, http://<its IP>")
     names = setup.add_mutually_exclusive_group()
