@@ -26,8 +26,9 @@ from pathlib import Path
 from types import FrameType
 
 from . import model, render, state
-from .clock import Album, Clock, ClockError, Settings, checked_settings
+from .clock import Album, Clock, ClockError, Settings, checked_settings, find_clock
 from .config import Config, state_dir
+from .config import write as write_config
 
 log = logging.getLogger("deskclock")
 
@@ -37,6 +38,7 @@ TOLERANCE = 2  # percentage points a close-enough picture may be off
 PREWARM = (model.NEEDS_YOU, model.QUESTION, model.YOUR_TURN)
 MISLEADING = (*model.ALERTS, model.YOUR_TURN, model.ERROR, model.LIMIT, model.OOPS)  # wrong once they're over
 MAX_BACKOFF = 60.0
+SCAN_EVERY = 300.0  # seconds between looks for a clock that doesn't answer
 
 
 def close_enough(a: model.Screen, b: model.Screen) -> bool:
@@ -94,6 +96,9 @@ class Service:
         pictures: Pictures | None = None,
         now: Callable[[], float] = time.time,
         original_path: Path | None = None,
+        finder: Callable[[str], list[str]] = find_clock,
+        connect: Callable[[str], tuple[Clock, Album]] | None = None,
+        save: Callable[[Config], object] = write_config,
     ) -> None:
         self.config = config
         self.album = album
@@ -110,6 +115,10 @@ class Service:
         self.prewarmed: tuple[object, ...] | None = None
         self.retry_at = 0.0
         self.backoff = 2.0
+        self.finder = finder
+        self.connect = connect or connect_to
+        self.save = save
+        self.last_scan: float | None = None
 
     # ---- what to show -------------------------------------------------------------------------------------------
 
@@ -264,6 +273,34 @@ class Service:
             self.backoff = min(MAX_BACKOFF, self.backoff * 2)
             self.taken_over = False
             self.shown = None  # the request may have reached the clock before it failed: show the next one again
+            self.look_for_clock(now)
+
+    def look_for_clock(self, now: float) -> None:
+        """With `scan` on, and the clock not answering: look for it on the local network (no more than every
+        SCAN_EVERY seconds). Only exactly one clock found is used, and saved in the config as the clock's address."""
+        if not self.config.scan or (self.last_scan is not None and now - self.last_scan < SCAN_EVERY):
+            return
+        self.last_scan = now
+        found = self.finder(self.config.clock)
+        if not found:
+            log.info("scan: no clock found on the local network")
+            return
+        if len(found) > 1:
+            log.warning("scan: several clocks found (%s), using none", ", ".join(found))
+            return
+        address = found[0]
+        log.info("scan: the clock is now at %s (it was %s)", address, self.config.clock)
+        self.clock, self.album = self.connect(address)
+        self.config = replace(self.config, clock=address)
+        self.taken_over = False
+        self.shown = None
+        self.prewarmed = None
+        self.retry_at = 0.0
+        self.backoff = 2.0
+        try:
+            self.save(self.config)
+        except OSError as error:
+            log.warning("scan: couldn't save the new address in the config: %s", error)
 
     def apply(self, target: model.Screen, now: float) -> None:
         if target == self.shown:
@@ -336,10 +373,14 @@ def _write_private(path: Path, text: str) -> None:
         raise
 
 
+def connect_to(address: str) -> tuple[Clock, Album]:
+    clock = Clock(address)
+    return clock, Album(clock)
+
+
 def run(config: Config) -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    clock = Clock(config.clock)
-    album = Album(clock)
+    clock, album = connect_to(config.clock)
     service = Service(config, album, clock)
     stopping = False
 

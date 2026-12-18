@@ -26,6 +26,7 @@ class Config:
     # screen that would mislead are still sent. Past the cap, only a new alert and an alert's end are sent.
     uploads_per_hour: int = 60
     max_uploads_per_hour: int = 120  # in the file, at least uploads_per_hour (by default the larger of it and 120)
+    scan: bool = False  # when the clock doesn't answer, look for it on the local network (and save where it is)
 
 
 def load(path: Path | None = None) -> Config:
@@ -45,11 +46,14 @@ def load(path: Path | None = None) -> Config:
     show_project = raw.get("show_project", True)
     if not isinstance(show_project, bool):
         raise ValueError(f"{path}: show_project must be true or false, not {show_project!r}")
+    scan = raw.get("scan", False)
+    if not isinstance(scan, bool):
+        raise ValueError(f"{path}: scan must be true or false, not {scan!r}")
     target = _count(raw, "uploads_per_hour", 60, path)
     cap = _count(raw, "max_uploads_per_hour", max(120, target), path)
     if cap < target:
         raise ValueError(f"{path}: max_uploads_per_hour ({cap}) must be at least uploads_per_hour ({target})")
-    return Config(clock=clock, show_project=show_project, uploads_per_hour=target, max_uploads_per_hour=cap)
+    return Config(clock=clock, show_project=show_project, scan=scan, uploads_per_hour=target, max_uploads_per_hour=cap)
 
 
 def _count(raw: dict[str, object], key: str, default: int, path: Path) -> int:
@@ -66,6 +70,7 @@ def write(config: Config, path: Path | None = None) -> Path:
         "# Desk clock for Claude Code\n"
         f'clock = "{config.clock}"\n'
         f"show_project = {'true' if config.show_project else 'false'}\n"
+        f"scan = {'true' if config.scan else 'false'}\n"
         f"uploads_per_hour = {config.uploads_per_hour}\n"
         f"max_uploads_per_hour = {config.max_uploads_per_hour}\n"
     )

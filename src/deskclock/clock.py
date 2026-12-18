@@ -6,7 +6,9 @@ classes therefore send as few requests as they can.
 Safety rules:
 
 - Only one address is ever contacted: a private LAN IP literal over plain HTTP (loopback only for the tests' fake).
-  Proxy settings are ignored and redirects are never followed.
+  Proxy settings are ignored and redirects are never followed. The one exception is the opt-in ``scan`` setting:
+  when the clock doesn't answer, ``GET /v.json`` is sent to the private /24 around this computer's own address, to
+  find the clock again.
 - ``/set?clear=image`` empties the whole album, the owner's photos included. Nothing here can send it.
 - Only our own files (``dc-<12 hex digits>.gif``) are ever written or deleted; another file whose name merely starts
   with ``dc-`` is someone else's. The picture that may be playing is never written over or deleted: a new picture
@@ -22,9 +24,11 @@ import ipaddress
 import json
 import re
 import secrets
+import socket
 import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from typing import IO, Any, Final, TypedDict
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, quote, urlsplit
@@ -84,6 +88,59 @@ def _check_base_url(base_url: str, *, allow_loopback: bool) -> str:
         raise ValueError("the clock's address must be a private LAN address")
     host = f"[{ip}]" if ip.version == 6 else str(ip)
     return f"http://{host}" + (f":{port}" if port else "")
+
+
+MODEL_NAME: Final = "SmallTV-Ultra"
+MIN_MAJOR: Final = 9
+"""Firmware Ultra-V9.x.y and later work for us."""
+_FIRMWARE: Final = re.compile(r"Ultra-V(\d+)\.\d+\.\d+")
+SCAN_TIMEOUT: Final = 0.5
+SCAN_WORKERS: Final = 32
+
+
+def is_supported(model: str, firmware: str) -> bool:
+    """Whether a /v.json answer is a SmallTV-Ultra with firmware Ultra-V<major>.<minor>.<patch>, major 9 or more."""
+    found = _FIRMWARE.fullmatch(firmware)
+    return model == MODEL_NAME and found is not None and int(found.group(1)) >= MIN_MAJOR
+
+
+def local_subnet_hosts(exclude: str = "") -> list[str]:
+    """http://<IP> for every other host of the private /24 around this computer's own address ([] if it has none).
+
+    The address is found by asking the system which one it would use towards a private address: a UDP connect()
+    sends nothing."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        try:
+            sock.connect(("10.254.254.254", 9))
+            own = ipaddress.IPv4Address(sock.getsockname()[0])
+        except (OSError, ValueError):
+            return []
+    if not any(own in net for net in _LAN):
+        return []
+    network = ipaddress.ip_network(f"{own}/24", strict=False)
+    return [f"http://{ip}" for ip in network.hosts() if ip != own and f"http://{ip}" != exclude]
+
+
+def probe(base_url: str, *, allow_loopback: bool = False, timeout: float = SCAN_TIMEOUT) -> bool:
+    """Whether a supported clock answers /v.json at this address."""
+    try:
+        return is_supported(*Clock(base_url, timeout=timeout, allow_loopback=allow_loopback).model())
+    except (ClockError, ValueError):
+        return False
+
+
+def scan(addresses: Iterable[str], check: Callable[[str], bool] = probe) -> list[str]:
+    """The addresses (in the order given) where `check` finds a clock, asked in parallel."""
+    addresses = list(addresses)
+    if not addresses:
+        return []
+    with ThreadPoolExecutor(max_workers=min(SCAN_WORKERS, len(addresses))) as pool:
+        return [a for a, ok in zip(addresses, pool.map(check, addresses), strict=True) if ok]
+
+
+def find_clock(configured: str) -> list[str]:
+    """The supported clocks on this computer's subnet, other than the configured address."""
+    return scan(local_subnet_hosts(exclude=configured))
 
 
 def check_address(base_url: str) -> str:

@@ -149,6 +149,37 @@ def test_setup_can_show_project_names_again(home: Path) -> None:
     assert config_module.load().show_project is True
 
 
+def test_setup_scan_turns_scanning_on_and_it_stays_on(home: Path) -> None:
+    config_module.write(config_module.Config("http://10.254.254.17"))
+    assert config_module.load().scan is False
+    assert cli.main(["setup", "--scan", "--yes"]) == 0
+    assert config_module.load().scan is True
+    assert cli.main(["setup", "--yes"]) == 0
+    assert config_module.load().scan is True
+
+
+def test_a_found_address_is_saved_without_changing_the_other_settings(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    path = tmp_path / "config.toml"
+    old = config_module.Config("http://10.254.254.17", False, 30, 90, scan=True)
+    config_module.write(old, path)
+    config_module.write(replace(old, clock="http://10.254.254.99"), path)
+    assert config_module.load(path) == replace(old, clock="http://10.254.254.99")
+
+
+def test_run_scan_turns_scanning_on_for_that_run(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import deskclock.service as service_module
+
+    config_module.write(config_module.Config("http://10.254.254.17"))
+    seen: list[bool] = []
+    monkeypatch.setattr(service_module, "run", lambda config: seen.append(config.scan) or 0)
+    assert cli.main(["run"]) == 0
+    assert cli.main(["run", "--scan"]) == 0
+    assert seen == [False, True]
+    assert config_module.load().scan is False  # the file is not changed
+
+
 def test_setup_restarts_a_running_service_so_it_reads_the_new_config(home: Path) -> None:
     cli.systemctl.active = True  # type: ignore[attr-defined]
     assert cli.main(["setup", "--clock", "http://10.254.254.20", "--yes"]) == 0
@@ -414,10 +445,16 @@ def test_the_unit_names_an_odd_state_folder_safely(
     monkeypatch: pytest.MonkeyPatch, state_home: str, line: str | None
 ) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", state_home)
+    monkeypatch.setenv("XDG_CONFIG_HOME", "/cfg")
     lines = cli.unit_text().splitlines()
-    written = [x for x in lines if x.startswith("ReadWritePaths=")]
+    written = [x for x in lines if x.startswith("ReadWritePaths=") and "/cfg" not in x]
     assert written == ([line] if line else [])
-    assert all("@STATE@" not in x for x in lines)
+    assert all("@STATE@" not in x and "@CONFIG@" not in x for x in lines)
+
+
+def test_the_unit_lets_the_service_save_a_new_clock_address_in_the_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", "/cfg")
+    assert "ReadWritePaths=-/cfg/deskclock" in cli.unit_text().splitlines()
 
 
 # Config values.
@@ -428,6 +465,7 @@ def test_the_unit_names_an_odd_state_folder_safely(
     [
         ('show_project = "false"', "show_project"),
         ('uploads_per_hour = "lots"', "uploads_per_hour"),
+        ('scan = "yes"', "scan"),
         ("uploads_per_hour = 0", "uploads_per_hour"),
         ("max_uploads_per_hour = -1", "max_uploads_per_hour"),
         ("uploads_per_hour = 100\nmax_uploads_per_hour = 50", "max_uploads_per_hour"),

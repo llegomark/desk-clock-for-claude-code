@@ -12,7 +12,17 @@ from collections.abc import Iterator
 import pytest
 from fakeclock import REDIRECT_TARGET, FakeClock
 
-from deskclock.clock import Album, Clock, ClockError, ClockFull, parse_filelist
+from deskclock.clock import (
+    Album,
+    Clock,
+    ClockError,
+    ClockFull,
+    is_supported,
+    local_subnet_hosts,
+    parse_filelist,
+    probe,
+    scan,
+)
 
 # One row of the real clock's /filelist?dir=/image/ page, as seen on the device.
 DEVICE_ROW = (
@@ -784,3 +794,82 @@ def test_our_pictures_stay_while_the_clock_plays_its_album() -> None:
         with pytest.raises(ClockError, match="theme"):
             remove_our_pictures(connect(fake))
         assert len(fake.files) == 1
+
+
+# Finding the clock on the network.
+
+
+@pytest.mark.parametrize("firmware", ["Ultra-V9.0.54", "Ultra-V9.1.0", "Ultra-V10.0.1"])
+def test_supported_firmware(firmware: str) -> None:
+    assert is_supported("SmallTV-Ultra", firmware)
+
+
+@pytest.mark.parametrize(
+    "model, firmware",
+    [
+        ("SmallTV-Ultra", "Ultra-V8.9.9"),
+        ("SmallTV-Ultra", "V9.0.54"),
+        ("SmallTV-Ultra", "Ultra-V9.0"),
+        ("SmallTV-Ultra", "Ultra-Vx.0.1"),
+        ("SmallTV-Ultra", "Ultra-V9.0.54 beta"),
+        ("SmallTV", "Ultra-V9.0.54"),
+    ],
+)
+def test_unsupported_firmware(model: str, firmware: str) -> None:
+    assert not is_supported(model, firmware)
+
+
+def test_scan_finds_the_fake_clock_and_nothing_else() -> None:
+    from functools import partial
+
+    with FakeClock() as fake:
+        other = "http://127.0.0.1:1"  # nothing listens there
+        found = scan([other, fake.url], partial(probe, allow_loopback=True, timeout=1.0))
+    assert found == [fake.url]
+
+
+def test_probe_refuses_a_public_address_without_sending() -> None:
+    assert not probe("http://8.8.8.8")
+
+
+def test_scan_of_nothing() -> None:
+    assert scan([]) == []
+
+
+def test_local_subnet_hosts_are_private_and_in_one_24(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Sock:
+        def __enter__(self) -> Sock:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            pass
+
+        def connect(self, addr: object) -> None:
+            pass
+
+        def getsockname(self) -> tuple[str, int]:
+            return ("192.168.7.20", 5)
+
+    monkeypatch.setattr(socket, "socket", lambda *a: Sock())
+    hosts = local_subnet_hosts(exclude="http://192.168.7.9")
+    assert len(hosts) == 252  # 254 hosts, minus ourselves and the excluded one
+    assert all(h.startswith("http://192.168.7.") for h in hosts)
+    assert "http://192.168.7.20" not in hosts and "http://192.168.7.9" not in hosts
+
+
+def test_local_subnet_hosts_skips_a_public_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Sock:
+        def __enter__(self) -> Sock:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            pass
+
+        def connect(self, addr: object) -> None:
+            pass
+
+        def getsockname(self) -> tuple[str, int]:
+            return ("8.8.8.8", 5)
+
+    monkeypatch.setattr(socket, "socket", lambda *a: Sock())
+    assert local_subnet_hosts() == []

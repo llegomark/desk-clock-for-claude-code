@@ -612,3 +612,92 @@ def test_saving_the_settings_cut_short_leaves_no_half_written_file(
     with pytest.raises(OSError, match="power cut"):
         service.take_over()
     assert sorted(p.name for p in tmp_path.iterdir()) == []
+
+
+# Finding a clock that has moved.
+
+
+class _Dead:
+    """A clock that never answers."""
+
+    def settings(self) -> dict[str, int]:
+        raise ClockError("no answer")
+
+
+def scanning(tmp_path: Path, found: list[str], scan: bool = True) -> tuple[Service, list[str], list[Config]]:
+    asked: list[str] = []
+    saved: list[Config] = []
+
+    def finder(configured: str) -> list[str]:
+        asked.append(configured)
+        return found
+
+    now = [1000.0]
+    service = Service(
+        Config("http://192.168.1.2", scan=scan),
+        FakeAlbum(),  # type: ignore[arg-type]
+        _Dead(),  # type: ignore[arg-type]
+        runtime=tmp_path,
+        pictures=Pictures(lambda s: repr(s).encode()),
+        now=lambda: now[0],
+        original_path=tmp_path / "original.json",
+        finder=finder,
+        connect=lambda address: (FakeClock(), FakeAlbum()),  # type: ignore[arg-type,return-value]
+        save=saved.append,
+    )
+    service.advance = lambda seconds: now.__setitem__(0, now[0] + seconds)  # type: ignore[attr-defined]
+    return service, asked, saved
+
+
+def test_a_moved_clock_is_found_driven_and_saved(tmp_path: Path) -> None:
+    service, asked, saved = scanning(tmp_path, ["http://192.168.1.77"])
+    service.step()
+    assert asked == ["http://192.168.1.2"]
+    assert service.config.clock == "http://192.168.1.77"
+    assert [c.clock for c in saved] == ["http://192.168.1.77"]
+    assert isinstance(service.clock, FakeClock)
+    service.step()  # the new clock answers
+    assert service.shown is not None
+
+
+def test_nothing_found_changes_and_saves_nothing(tmp_path: Path) -> None:
+    service, asked, saved = scanning(tmp_path, [])
+    service.step()
+    assert asked and not saved and service.config.clock == "http://192.168.1.2"
+
+
+def test_several_found_changes_and_saves_nothing(tmp_path: Path) -> None:
+    service, asked, saved = scanning(tmp_path, ["http://192.168.1.77", "http://192.168.1.78"])
+    service.step()
+    assert asked and not saved and service.config.clock == "http://192.168.1.2"
+
+
+def test_scan_off_never_scans(tmp_path: Path) -> None:
+    service, asked, saved = scanning(tmp_path, ["http://192.168.1.77"], scan=False)
+    service.step()
+    assert not asked and not saved
+
+
+def test_scans_are_at_least_five_minutes_apart(tmp_path: Path) -> None:
+    service, asked, _ = scanning(tmp_path, [])
+    service.step()
+    for _ in range(2):
+        service.advance(100)  # type: ignore[attr-defined]
+        service.retry_at = 0
+        service.step()
+    assert len(asked) == 1  # 200 s on
+    service.advance(100)  # type: ignore[attr-defined]
+    service.retry_at = 0
+    service.step()
+    assert len(asked) == 2
+
+
+def test_a_failed_save_keeps_the_found_clock(tmp_path: Path) -> None:
+    service, _, _ = scanning(tmp_path, ["http://192.168.1.77"])
+
+    def refuse(config: Config) -> None:
+        raise OSError("read-only")
+
+    service.save = refuse
+    service.step()
+    assert service.config.clock == "http://192.168.1.77"

@@ -145,7 +145,8 @@ Claude Code ──hooks (async)──┐
 - Hooks run **in the background** (`"async": true`), never answer with a decision, and always exit 0. They cannot
   slow Claude down or change what it does.
 - The service talks to one address: the clock's, which must be a private (local network) IP. It ignores proxy
-  settings and refuses redirects. Its systemd unit is sandboxed (read-only system and home, no new privileges). The
+  settings and refuses redirects. The one exception is the opt-in `scan` setting (below), which also sends
+  `GET /v.json` to the other addresses of your computer's own /24 network while the clock isn't answering. Its systemd unit is sandboxed (read-only system and home, no new privileges). The
   unit also asks for an IP firewall limited to local-network ranges, but systemd applies that only to system
   services, so for this user service the program's own address check is what holds.
 - One dependency: Pillow, pinned in `uv.lock`.
@@ -183,6 +184,13 @@ Running it again is safe: it keeps the choices already in the config unless you 
 New Claude Code sessions pick up the hooks. The status line under Claude Code's prompt then shows your usage too.
 
 Give the clock a fixed address in your router, so it doesn't move.
+
+If it moves anyway, `deskclock setup --scan` (or `scan = true` in the config) lets the service look for it. When the
+clock stops answering, the service asks the other addresses of your computer's private /24 network for
+`http://<IP>/v.json`, at most every 5 minutes, and accepts a `SmallTV-Ultra` with firmware `Ultra-V9` or later. If
+exactly one answers, the service drives it and saves its address as `clock` in the config; if none or several do, it
+changes nothing. `deskclock run --scan` does the same for one run, including at startup if the configured clock
+isn't there, without touching the `scan` setting. `deskclock doctor` shows whether scanning is on and what a scan finds.
 
 ## Everyday use
 

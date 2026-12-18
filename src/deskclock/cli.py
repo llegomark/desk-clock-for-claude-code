@@ -209,18 +209,24 @@ def _write_settings(target: Path, text: str) -> None:
 def unit_text() -> str:
     """The systemd user unit shipped in the package, pointing at this install's `deskclock` and its state folder.
 
-    `%` is doubled, as systemd reads it as a specifier. A state folder with a space or a quote in its name isn't
-    named at all: StateDirectory= then has to do (it does on systemd 254 and later)."""
+    `%` is doubled, as systemd reads it as a specifier. A state or config folder with a space or a quote in its name
+    isn't named at all: StateDirectory= then has to do for the state (it does on systemd 254 and later), and a found
+    clock address can't be saved to the config."""
     from importlib.resources import files
 
     exe = shlex.quote(str(Path(sys.executable).parent / "deskclock")).replace("%", "%%")
-    state = str(state_dir())
+    folders = {"@STATE@": str(state_dir()), "@CONFIG@": str(config_path().parent)}
     lines = []
     for line in (files("deskclock") / UNIT).read_text().splitlines(keepends=True):
-        if "@STATE@" in line:
-            if any(c.isspace() or c in "\"'\\" for c in state):
-                continue
-            line = line.replace("@STATE@", state.replace("%", "%%"))
+        for placeholder, folder in folders.items():
+            if placeholder in line:
+                line = (
+                    ""
+                    if any(c.isspace() or c in "\"'\\" for c in folder)
+                    else line.replace(placeholder, folder.replace("%", "%%"))
+                )
+        if not line:
+            continue
         lines.append(line.replace("@DESKCLOCK@", exe))
     return "".join(lines)
 
@@ -275,7 +281,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     print(f"found {name} {version} at {clock.base_url}")
     config = existing or Config(clock.base_url)
     show_project = False if args.hide_project else True if args.show_project else config.show_project
-    config = replace(config, clock=clock.base_url, show_project=show_project)
+    config = replace(config, clock=clock.base_url, show_project=show_project, scan=config.scan or args.scan)
     if not change_settings(claude_settings_path(args.claude_dir), with_hooks, args.yes):
         print("setup stopped: the hooks were not added, so nothing else was changed", file=sys.stderr)
         return 1
@@ -346,6 +352,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     except (OSError, ValueError) as error:
         print(f"deskclock: {error}", file=sys.stderr)
         return 2  # the unit doesn't restart on this: the config needs fixing first
+    if args.scan:
+        config = replace(config, scan=True)
     return run(config)
 
 
@@ -418,7 +426,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     ok = True
     try:
         config = load_config()
-        print(f"config: {config_path()} (clock {config.clock})")
+        print(f"config: {config_path()} (clock {config.clock}, scan {'on' if config.scan else 'off'})")
     except (OSError, ValueError) as error:
         print(f"config: missing or invalid ({error})")
         return 1
@@ -430,6 +438,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     except ClockError as error:
         ok = False
         print(f"clock: not reachable ({error})")
+        if config.scan:
+            from .clock import find_clock
+
+            found = find_clock(config.clock)
+            if len(found) == 1:
+                print(f"scan: a clock answers at {found[0]}")
+            else:
+                print(f"scan: {'no clock' if not found else 'several clocks'} found on the local network")
     settings = claude_settings_path(args.claude_dir)
     try:
         _, data = read_settings(settings)
@@ -472,7 +488,11 @@ def _interpreter(command: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="deskclock", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("run", help="run the clock service (systemd starts this)").set_defaults(func=cmd_run)
+    run_parser = sub.add_parser("run", help="run the clock service (systemd starts this)")
+    run_parser.add_argument(
+        "--scan", action="store_true", help="look for the clock on the local network if it doesn't answer"
+    )
+    run_parser.set_defaults(func=cmd_run)
     setup = sub.add_parser("setup", help="write the config, install the service and add the Claude Code hooks")
     setup.add_argument("--clock", help="the clock's address, http://<its IP>")
     names = setup.add_mutually_exclusive_group()
@@ -480,6 +500,9 @@ def main(argv: list[str] | None = None) -> int:
     names.add_argument("--show-project", action="store_true", help="show it again (the default for a new setup)")
     setup.add_argument(
         "--claude-dir", type=Path, help="Claude Code's config folder (default $CLAUDE_CONFIG_DIR, else ~/.claude)"
+    )
+    setup.add_argument(
+        "--scan", action="store_true", help="if the clock stops answering, look for it on the local network"
     )
     setup.add_argument("--start", action="store_true", help="also enable and start the service")
     setup.add_argument("--yes", action="store_true", help="don't ask before changing settings.json")

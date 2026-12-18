@@ -19,6 +19,8 @@ StateDirectory=deskclock
 StateDirectoryMode=0700
 # systemd before 254 puts a user unit's StateDirectory under ~/.config, so name the folder the service writes to.
 ReadWritePaths=-@STATE@
+# The config folder too: the service saves the clock's new address there when `scan` finds it elsewhere.
+ReadWritePaths=-@CONFIG@
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
