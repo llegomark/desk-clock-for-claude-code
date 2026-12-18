@@ -4,7 +4,7 @@
 
 | It reads | It writes | It talks to |
 |---|---|---|
-| The JSON that Claude Code pipes to its hooks and status line | `$XDG_RUNTIME_DIR/deskclock/` (0700 folder, 0600 files) | The clock's private (LAN) IP, over HTTP |
+| The JSON that Claude Code pipes to its hooks and status line | `$XDG_RUNTIME_DIR/deskclock/` (0700 folder, 0600 files; on macOS `~/.cache/deskclock/run`) | The clock's private (LAN) IP, over HTTP |
 | `~/.config/deskclock/config.toml` | `~/.local/state/deskclock/original.json` (the clock's theme before we took over) | Nothing else |
 | `~/.claude/settings.json`, only during `setup`, `uninstall` and `doctor` | `~/.claude/settings.json`, only during `setup` and `uninstall`, after showing the diff and asking | |
 
@@ -26,6 +26,16 @@ It never reads `~/.claude/.credentials.json`, a keychain or an OAuth token, and 
   - `IPAddressDeny=any` with only local-network ranges allowed. systemd enforces this only for system services;
     in a user service it is ignored (systemd logs "not running as root"), so the client's own private-IP check is
     the guard that holds.
+- **The macOS LaunchAgent** (`~/Library/LaunchAgents/local.deskclock.plist`, run with `launchctl` in your own login
+  session):
+  - It runs as you, with no elevated rights, and starts nothing but `deskclock run`.
+  - It has none of the systemd unit's sandboxing: no read-only home, no address-family limit, no IP firewall.
+    launchd offers no equivalent for a user agent, so the client's own private-IP check is the only
+    guard on where it connects.
+  - The service's output goes to `~/.local/state/deskclock/deskclock.log`, which holds the same kind of text the
+    service prints (no tokens or credentials).
+  - `deskclock setup` leaves the agent disabled until you start it, and `deskclock uninstall` unloads it and removes
+    the plist and the log.
 
 ## The clock itself
 
